@@ -4,6 +4,9 @@ All notable changes to mcp-twake-chat are documented here. The format follows [K
 
 ## [Unreleased]
 
+### Fixed
+- On Windows, a server starting while another one takes over a stale store lock is refused with exit code 75 (the store is in use) instead of failing with `EPERM`: a lock or take-over guard file deleted while another process still has it open keeps its name for a moment there, and creating it meanwhile fails with `EPERM`; it now counts as taken and the lock is tried again. The store-lock race test also counts a holder only while every process of the race is alive. Fixes #28.
+
 ### Security
 - The unused `sqlite3` dependency is removed, and with it `node-gyp` and `tar` 7.5.24 (high, about twenty advisories, install time only). The Matrix crypto store never used it: indexeddbshim runs on `better-sqlite3` (through websql-configurable), which ships prebuilt binaries for Linux, macOS and Windows. Fixes #36.
 
