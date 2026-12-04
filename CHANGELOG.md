@@ -4,6 +4,9 @@ All notable changes to mcp-twake-chat are documented here. The format follows [K
 
 ## [Unreleased]
 
+### Security
+- The unused `sqlite3` dependency is removed, and with it `node-gyp` and `tar` 7.5.24 (high, about twenty advisories, install time only). The Matrix crypto store never used it: indexeddbshim runs on `better-sqlite3` (through websql-configurable), which ships prebuilt binaries for Linux, macOS and Windows. Fixes #36.
+
 ## [0.7.1] - 2026-11-20
 
 ### Fixed
