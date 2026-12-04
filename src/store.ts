@@ -20,25 +20,36 @@ const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(
 /** how long a lock file may stay empty (its creator writing its pid) before it counts as left by a crash */
 const WRITING_MS = 2000;
 
+/**
+ * Whether creating a file failed because its name is taken. On Windows a file deleted while another process still has
+ * it open (a reader of the lock, an antivirus) keeps its name until that handle closes ("delete pending"), and creating
+ * it meanwhile fails with EPERM: the name is taken, as EEXIST says, and the file is about to go.
+ */
+function taken(e: unknown, platform: NodeJS.Platform): boolean {
+  const code = (e as NodeJS.ErrnoException).code;
+  return code === 'EEXIST' || (platform === 'win32' && code === 'EPERM');
+}
+
 /** Creates the lock with our pid in one step (a hard link to a complete file): it is never seen empty. */
-function createLock(file: string): boolean {
+function createLock(file: string, platform: NodeJS.Platform): boolean {
   const temporary = `${file}.${process.pid}.${randomBytes(6).toString('hex')}`;
   writeFileSync(temporary, `${process.pid}\n`, { mode: 0o600 });
   try {
     linkSync(temporary, file);
     return true;
   } catch (e) {
+    if (taken(e, platform)) return false;
     const code = (e as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') return false;
     if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS') throw e;
-    // a file system without hard links: create, then write (a reader may then see it empty for a moment)
+    // a file system without hard links (EPERM from link() on POSIX): create, then write (a reader may then see it empty
+    // for a moment)
     try {
       const fd = openSync(file, 'wx', 0o600);
       writeFileSync(fd, `${process.pid}\n`);
       closeSync(fd);
       return true;
     } catch (e2) {
-      if ((e2 as NodeJS.ErrnoException).code === 'EEXIST') return false;
+      if (taken(e2, platform)) return false;
       throw e2;
     }
   } finally {
@@ -63,14 +74,15 @@ function readText(file: string): string | undefined {
  * still the stale one this process saw. Without the guard, a second process could remove the lock the first had just
  * taken over, and two processes would hold the store.
  */
-function takeOver(file: string, seen: string): void {
+function takeOver(file: string, seen: string, platform: NodeJS.Platform): void {
   const guard = `${file}.takeover`;
   let fd: number;
   try {
     fd = openSync(guard, 'wx', 0o600);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-    // another process is taking over; a guard left by a process that died there is removed
+    if (!taken(e, platform)) throw e;
+    // another process is taking over (or has just, its guard being deleted); a guard left by a process that died there
+    // is removed
     const owner = Number((readText(guard) ?? '').trim());
     let old = false;
     try {
@@ -107,12 +119,12 @@ function takeOver(file: string, seen: string): void {
  * processes may start at the same moment (mcp-twake-ai's shared mode): the lock is created whole, a lock being written
  * is waited for, and a stale one is taken over by one process at a time.
  */
-export function acquireStoreLock(storeDir: string): { release(): void } {
+export function acquireStoreLock(storeDir: string, platform: NodeJS.Platform = process.platform): { release(): void } {
   mkdirSync(storeDir, { recursive: true, mode: 0o700 });
   const file = join(storeDir, '.lock');
   let waited = 0;
   for (let attempt = 0; attempt < 200; attempt++) {
-    if (createLock(file)) {
+    if (createLock(file, platform)) {
       let released = false;
       return {
         release() {
@@ -143,7 +155,7 @@ export function acquireStoreLock(storeDir: string): { release(): void } {
         `the Matrix device store ${storeDir} is already used by process ${pid}: run a single mcp-twake-chat per device (use the HTTP transport to share it)`,
       );
     }
-    takeOver(file, seen);
+    takeOver(file, seen, platform);
   }
   throw new Error(`cannot lock ${storeDir}`);
 }
