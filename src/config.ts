@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, isAbsolute } from 'node:path';
 
 export type AuthConfig =
   | { method: 'command'; command: string }
@@ -9,7 +9,10 @@ export type RecoveryConfig = { mode: 'tom' } | { mode: 'key'; keyFile: string } 
 
 export type TransportConfig =
   | { kind: 'stdio' }
-  | { kind: 'http'; host: string; port: number; tokenFile?: string; stateFile?: string; exitWhenIdleMs?: number };
+  | { kind: 'http'; host: string; port: number; socket?: string; tokenFile?: string; stateFile?: string; exitWhenIdleMs?: number };
+
+/** sun_path holds 104 bytes on macOS and 108 on Linux, its final NUL included: a socket path stays under both */
+export const MAX_SOCKET_PATH = 100;
 
 export interface Config {
   /** Matrix user id, e.g. @alice:example.com */
@@ -68,7 +71,7 @@ function httpsUrl(name: string, raw: string | undefined): string | undefined {
   return url.href.replace(/\/+$/, '');
 }
 
-export function loadConfig(input: NodeJS.ProcessEnv = process.env): Config {
+export function loadConfig(input: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Config {
   let env = input;
   if (env.MATRIX_CREDENTIALS_FILE) {
     env = { ...parseCredentialsFile(readFileSync(env.MATRIX_CREDENTIALS_FILE, 'utf8')), ...env };
@@ -109,6 +112,15 @@ export function loadConfig(input: NodeJS.ProcessEnv = process.env): Config {
       const ms = Number(env.MCP_HTTP_EXIT_WHEN_IDLE_MS);
       if (!Number.isInteger(ms) || ms <= 0) throw new Error('MCP_HTTP_EXIT_WHEN_IDLE_MS must be a positive number of milliseconds');
       transport.exitWhenIdleMs = ms;
+    }
+    // the shared mode on Linux and macOS: a socket in the agent's private folder, which nobody else can reach nor take
+    if (env.MCP_HTTP_SOCKET !== undefined) {
+      if (platform === 'win32') throw new Error('MCP_HTTP_SOCKET is not supported on Windows: use MCP_HTTP_PORT');
+      if (!transport.stateFile) throw new Error('MCP_HTTP_SOCKET needs MCP_HTTP_STATE_FILE (the shared mode)');
+      const socket = expand(env.MCP_HTTP_SOCKET);
+      if (!isAbsolute(socket)) throw new Error('MCP_HTTP_SOCKET must be an absolute path');
+      if (Buffer.byteLength(socket) > MAX_SOCKET_PATH) throw new Error(`MCP_HTTP_SOCKET must be at most ${MAX_SOCKET_PATH} bytes long`);
+      transport.socket = socket;
     }
   }
 
