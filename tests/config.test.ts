@@ -65,6 +65,20 @@ describe('loadConfig', () => {
     expect(config.transport).toEqual({ kind: 'http', host: '127.0.0.1', port: 0, stateFile: '/tmp/x/server.json', exitWhenIdleMs: 600000 });
   });
 
+  it('listens on a Unix socket in the shared mode', () => {
+    const c = loadConfig({ ...base, MCP_TRANSPORT: 'http', MCP_HTTP_STATE_FILE: '/tmp/x/server.json', MCP_HTTP_SOCKET: '/tmp/x/server.sock' }, 'linux');
+    expect(c.transport).toEqual({ kind: 'http', host: '127.0.0.1', port: 3995, stateFile: '/tmp/x/server.json', socket: '/tmp/x/server.sock' });
+  });
+
+  it('refuses a socket on Windows, outside the shared mode, relative or longer than 100 bytes', () => {
+    const shared = { ...base, MCP_TRANSPORT: 'http', MCP_HTTP_STATE_FILE: '/tmp/x/server.json' };
+    expect(() => loadConfig({ ...shared, MCP_HTTP_SOCKET: '/tmp/x/server.sock' }, 'win32')).toThrow(/not supported on Windows/);
+    expect(() => loadConfig({ ...base, MCP_TRANSPORT: 'http', MCP_HTTP_SOCKET: '/tmp/x/server.sock' }, 'linux')).toThrow(/MCP_HTTP_STATE_FILE/);
+    expect(() => loadConfig({ ...shared, MCP_HTTP_SOCKET: 'x/server.sock' }, 'linux')).toThrow(/absolute/);
+    expect(() => loadConfig({ ...shared, MCP_HTTP_SOCKET: `/${'a'.repeat(100)}` }, 'linux')).toThrow(/100 bytes/);
+    expect(loadConfig({ ...shared, MCP_HTTP_SOCKET: `/${'a'.repeat(99)}` }, 'linux').transport).toMatchObject({ socket: `/${'a'.repeat(99)}` });
+  });
+
   it('refuses an idle exit that is not a positive number of milliseconds', () => {
     expect(() => loadConfig({ ...base, MCP_TRANSPORT: 'http', MCP_HTTP_EXIT_WHEN_IDLE_MS: 'soon' })).toThrow(/MCP_HTTP_EXIT_WHEN_IDLE_MS/);
     expect(() => loadConfig({ ...base, MCP_TRANSPORT: 'http', MCP_HTTP_EXIT_WHEN_IDLE_MS: '0' })).toThrow(/MCP_HTTP_EXIT_WHEN_IDLE_MS/);

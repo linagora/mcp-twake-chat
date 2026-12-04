@@ -62,6 +62,6 @@
   },
   "twake": {
     "commandLine": 1,
-    "sharedHttp": 1
+    "sharedHttp": 2
   }
 }

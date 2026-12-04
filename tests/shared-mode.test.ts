@@ -3,15 +3,15 @@
  * the server listens and removed when it stops, a token drawn here and written nowhere else, exit 75 on a held store.
  */
 import { spawn } from 'node:child_process';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { describe, expect, it } from 'vitest';
-import { startHttp } from '../src/http.js';
+import { startHttp, tokenProof } from '../src/http.js';
 import { serveHttp } from '../src/shared-mode.js';
 
 const newServer = () => new McpServer({ name: 't', version: '0' });
@@ -30,6 +30,48 @@ describe('startHttp', () => {
     expect(s.port).toBeGreaterThan(0);
     const r = await ping(s.url, 'k');
     expect(r.status).toBe(200);
+    await s.close();
+  });
+});
+
+/** An HTTP request over a Unix socket (Host: localhost, as clients send it). */
+const overSocket = (socket: string, path: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) =>
+  new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = request({ socketPath: socket, path, method: init.method ?? 'GET', headers: { host: 'localhost', ...init.headers } }, (res) => {
+      let body = '';
+      res.on('data', (c: Buffer) => (body += c.toString()));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+    });
+    req.on('error', reject);
+    req.end(init.body);
+  });
+const shortTemp = () => {
+  const dir = mkdtempSync('/tmp/chat-shared-');
+  chmodSync(dir, 0o700);
+  return dir;
+};
+const rpcPing = { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }) };
+
+describe.skipIf(process.platform === 'win32')('startHttp on a Unix socket', () => {
+  it('listens on the socket only (no TCP port), 0600, and answers there', async () => {
+    const socket = join(shortTemp(), 'server.sock');
+    const s = await startHttp(newServer, { host: '127.0.0.1', port: 0, socket, secret: 'k' });
+    expect(s.url).toBe('http://localhost/mcp');
+    expect(s.port).toBe(0);
+    expect(lstatSync(socket).isSocket()).toBe(true);
+    expect(lstatSync(socket).mode & 0o777).toBe(0o600);
+    const r = await overSocket(socket, '/mcp', { ...rpcPing, headers: { ...rpcPing.headers, authorization: 'Bearer k' } });
+    expect(r.status).toBe(200);
+    await s.close();
+  });
+
+  it('accepts the localhost host only, and binds the proof to the socket path', async () => {
+    const socket = join(shortTemp(), 'server.sock');
+    const s = await startHttp(newServer, { host: '127.0.0.1', port: 0, socket, secret: 'k' });
+    expect((await overSocket(socket, '/mcp', { ...rpcPing, headers: { ...rpcPing.headers, authorization: 'Bearer k', host: 'localhost:3995' } })).status).toBe(403);
+    const nonce = 'ab'.repeat(16);
+    const proof = JSON.parse((await overSocket(socket, `/mcp/proof?nonce=${nonce}`)).body) as { proof: string };
+    expect(proof.proof).toBe(tokenProof('k', nonce, socket));
     await s.close();
   });
 });
@@ -57,6 +99,62 @@ describe('serveHttp (the shared mode)', () => {
     expect(Object.values(process.env).some((v) => v?.includes(state.token))).toBe(false);
     await served.close();
     expect(existsSync(stateFile)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('publishes a version 2 state on its socket, and removes the socket when it stops', async () => {
+    const dir = join(shortTemp(), 'agent');
+    const stateFile = join(dir, 'server.json');
+    const socket = join(dir, 'server.sock');
+    const served = await serveHttp(newServer, { host: '127.0.0.1', port: 0, socket, stateFile, version: '9.9.9', identity, onStop: () => {} });
+    const state = JSON.parse(readFileSync(stateFile, 'utf8'));
+    expect(state).toMatchObject({ version: 2, pid: process.pid, socket, url: 'http://localhost/mcp', deviceId: 'DEVICEONE' });
+    expect(lstatSync(dir).mode & 0o777).toBe(0o700);
+    expect((await overSocket(socket, '/mcp', { ...rpcPing, headers: { ...rpcPing.headers, authorization: `Bearer ${state.token}` } })).status).toBe(200);
+    await served.close();
+    expect(existsSync(stateFile)).toBe(false);
+    expect(existsSync(socket)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('replaces the socket of a server that died, and keeps a plain file in its place', async () => {
+    const dir = shortTemp();
+    const stateFile = join(dir, 'server.json');
+    const socket = join(dir, 'server.sock');
+    const dead = spawn(process.execPath, ['-e', "require('net').createServer().listen(process.argv[1])", socket], { stdio: 'ignore' });
+    for (let i = 0; i < 50 && !existsSync(socket); i++) await new Promise((r) => setTimeout(r, 50));
+    dead.kill('SIGKILL');
+    await new Promise((r) => dead.once('exit', r));
+    expect(lstatSync(socket).isSocket()).toBe(true);
+    const served = await serveHttp(newServer, { host: '127.0.0.1', port: 0, socket, stateFile, version: '9.9.9', identity, onStop: () => {} });
+    expect(JSON.parse(readFileSync(stateFile, 'utf8')).version).toBe(2);
+    await served.close();
+    writeFileSync(socket, 'keep me');
+    await expect(serveHttp(newServer, { host: '127.0.0.1', port: 0, socket, stateFile, version: '9.9.9', identity, onStop: () => {} })).rejects.toThrow(/not a socket/);
+    expect(readFileSync(socket, 'utf8')).toBe('keep me');
+    expect(existsSync(stateFile)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')("waits for the other device's server still on the socket, and never takes its path", async () => {
+    // the store lock is per device: after login --chat, the old device's server may still serve the agent's socket
+    const dir = shortTemp();
+    const socket = join(dir, 'server.sock');
+    const old = await serveHttp(newServer, { host: '127.0.0.1', port: 0, socket, stateFile: join(dir, 'server.json'), version: '9.9.9', identity, onStop: () => {} });
+    const oldToken = JSON.parse(readFileSync(join(dir, 'server.json'), 'utf8')).token as string;
+    await expect(serveHttp(newServer, { host: '127.0.0.1', port: 0, socket, stateFile: join(dir, 'other.json'), version: '9.9.9', identity, onStop: () => {} })).rejects.toMatchObject({ name: 'StoreInUseError' });
+    // the old one still answers on its socket
+    expect((await overSocket(socket, '/mcp', { ...rpcPing, headers: { ...rpcPing.headers, authorization: `Bearer ${oldToken}` } })).status).toBe(200);
+    await old.close();
+    // once it is gone, the next one starts there, and keeps its socket
+    const next = await serveHttp(newServer, { host: '127.0.0.1', port: 0, socket, stateFile: join(dir, 'other.json'), version: '9.9.9', identity, onStop: () => {} });
+    expect(lstatSync(socket).isSocket()).toBe(true);
+    await next.close();
+  });
+
+  it('still publishes a version 1 state over TCP', async () => {
+    const stateFile = join(temp(), 'agent', 'server.json');
+    const served = await serveHttp(newServer, { host: '127.0.0.1', port: 0, stateFile, version: '9.9.9', identity, onStop: () => {} });
+    expect(JSON.parse(readFileSync(stateFile, 'utf8'))).toMatchObject({ version: 1, url: served.url });
+    expect(JSON.parse(readFileSync(stateFile, 'utf8')).socket).toBeUndefined();
+    await served.close();
   });
 
   it('copies the token of MCP_HTTP_TOKEN_FILE into the state file', async () => {

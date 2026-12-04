@@ -4,6 +4,7 @@
  * answer back. Requests without a session (no initialize first) are still served statelessly.
  */
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { chmodSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -13,6 +14,8 @@ import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 export interface HttpOptions {
   host: string;
   port: number;
+  /** Listen on this Unix socket instead of host:port (the shared mode on Linux and macOS). */
+  socket?: string;
   /** Bearer token required on every request, when set. */
   secret?: string;
   /** Sessions idle longer than this are closed (default 6 hours; the client then initializes again). */
@@ -44,11 +47,11 @@ const MAX_BODY = 4 * 1024 * 1024;
 /**
  * What GET /mcp/proof answers: the server holds the token, said without the token. Loopback is shared by every account
  * of the machine: once a server is gone, anyone can listen on its port, so a client checks the proof before it sends
- * the token to whatever answers there. The proof is bound to the port the server listens on: a program on another port
- * that passes the client's nonce on to the real server gets a proof that does not hold for its own port.
+ * the token to whatever answers there. The proof is bound to where the server listens, its port or its socket path: a
+ * program elsewhere that passes the client's nonce on to the real server gets a proof that does not hold for itself.
  */
-export function tokenProof(token: string, nonce: string, port: number): string {
-  return createHmac('sha256', token).update(`twake-chat-proof:${nonce}:${port}`).digest('hex');
+export function tokenProof(token: string, nonce: string, binding: number | string): string {
+  return createHmac('sha256', token).update(`twake-chat-proof:${nonce}:${binding}`).digest('hex');
 }
 const NONCE = /^[0-9a-f]{32,128}$/i;
 
@@ -78,7 +81,8 @@ function readJson(req: IncomingMessage): Promise<unknown> {
 export function createMcpHttpHandler(newServer: () => McpServer, opts: HttpOptions) {
   const sessions = new Map<string, Session>();
   const idleMs = opts.idleMs ?? 6 * 3600_000;
-  const allowedHosts = [`${opts.host}:${opts.port}`, `localhost:${opts.port}`, `127.0.0.1:${opts.port}`];
+  // over a socket, clients say Host: localhost (no port): nothing else reaches it
+  const allowedHosts = opts.socket ? ['localhost'] : [`${opts.host}:${opts.port}`, `localhost:${opts.port}`, `127.0.0.1:${opts.port}`];
   const authorized = (req: IncomingMessage) => {
     if (!opts.secret) return true;
     const given = Buffer.from(String(req.headers.authorization ?? '').replace(/^Bearer /, ''));
@@ -136,7 +140,7 @@ export function createMcpHttpHandler(newServer: () => McpServer, opts: HttpOptio
       const nonce = new URL(req.url, 'http://localhost').searchParams.get('nonce') ?? '';
       if (!NONCE.test(nonce)) return void json(res, 400, { error: 'nonce: 32 to 128 hexadecimal characters' });
       // the pid: a consistency check against the state file for the client, not a proof of anything
-      return void json(res, 200, { proof: tokenProof(opts.secret, nonce, opts.port), pid: process.pid });
+      return void json(res, 200, { proof: tokenProof(opts.secret, nonce, opts.socket ?? opts.port), pid: process.pid });
     }
     // without a token anyone on this machine could stop the server: no such route then
     if (shutdownRoute && !opts.secret) return void res.writeHead(404).end();
@@ -216,25 +220,36 @@ export function createMcpHttpHandler(newServer: () => McpServer, opts: HttpOptio
   });
 }
 
-/** Listens (port 0: the system picks), then serves; the allowed hosts are those of the real port. */
+/** Listens (port 0: the system picks; a socket: that path, 0600), then serves; the allowed hosts are those of where it listens. */
 export async function startHttp(
   newServer: () => McpServer,
   opts: HttpOptions,
-): Promise<{ url: string; port: number; close(): Promise<void> }> {
+): Promise<{ url: string; port: number; socket?: string; close(): Promise<void> }> {
   const http = createServer();
   await new Promise<void>((resolve, reject) => {
     http.once('error', reject);
-    http.listen(opts.port, opts.host, () => {
+    const listening = () => {
       http.off('error', reject);
       resolve();
-    });
+    };
+    if (opts.socket) {
+      // created 0600: bind() happens within listen(), under this umask, so nobody else ever had access to it
+      const umask = process.umask(0o077);
+      try {
+        http.listen(opts.socket, listening);
+      } finally {
+        process.umask(umask);
+      }
+    } else http.listen(opts.port, opts.host, listening);
   });
-  const port = (http.address() as AddressInfo).port;
+  if (opts.socket) chmodSync(opts.socket, 0o600);
+  const port = opts.socket ? 0 : (http.address() as AddressInfo).port;
   const handler = createMcpHttpHandler(newServer, { ...opts, port });
   http.on('request', (req, res) => void handler(req, res));
   return {
-    url: `http://${opts.host}:${port}/mcp`,
+    url: opts.socket ? 'http://localhost/mcp' : `http://${opts.host}:${port}/mcp`,
     port,
+    ...(opts.socket ? { socket: opts.socket } : {}),
     close: async () => {
       await handler.close();
       http.closeAllConnections();
