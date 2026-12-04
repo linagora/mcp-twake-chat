@@ -133,6 +133,22 @@ describe('serveHttp (the shared mode)', () => {
     expect(existsSync(stateFile)).toBe(false);
   });
 
+  it.skipIf(process.platform === 'win32')("waits for the other device's server still on the socket, and never takes its path", async () => {
+    // the store lock is per device: after login --chat, the old device's server may still serve the agent's socket
+    const dir = shortTemp();
+    const socket = join(dir, 'server.sock');
+    const old = await serveHttp(newServer, { host: '127.0.0.1', port: 0, socket, stateFile: join(dir, 'server.json'), version: '9.9.9', identity, onStop: () => {} });
+    const oldToken = JSON.parse(readFileSync(join(dir, 'server.json'), 'utf8')).token as string;
+    await expect(serveHttp(newServer, { host: '127.0.0.1', port: 0, socket, stateFile: join(dir, 'other.json'), version: '9.9.9', identity, onStop: () => {} })).rejects.toMatchObject({ name: 'StoreInUseError' });
+    // the old one still answers on its socket
+    expect((await overSocket(socket, '/mcp', { ...rpcPing, headers: { ...rpcPing.headers, authorization: `Bearer ${oldToken}` } })).status).toBe(200);
+    await old.close();
+    // once it is gone, the next one starts there, and keeps its socket
+    const next = await serveHttp(newServer, { host: '127.0.0.1', port: 0, socket, stateFile: join(dir, 'other.json'), version: '9.9.9', identity, onStop: () => {} });
+    expect(lstatSync(socket).isSocket()).toBe(true);
+    await next.close();
+  });
+
   it('still publishes a version 1 state over TCP', async () => {
     const stateFile = join(temp(), 'agent', 'server.json');
     const served = await serveHttp(newServer, { host: '127.0.0.1', port: 0, stateFile, version: '9.9.9', identity, onStop: () => {} });

@@ -31,8 +31,8 @@ export interface ServeOptions {
 
 export async function serveHttp(newServer: () => McpServer, o: ServeOptions): Promise<{ url: string; close(): Promise<void> }> {
   const secret = o.tokenFile ? readFileSync(o.tokenFile, 'utf8').trim() : o.stateFile ? randomBytes(32).toString('hex') : undefined;
-  // the store lock is held (taken before this runs): a socket left in our folder is a dead server's
-  if (o.socket) prepareSocket(o.socket);
+  // the store lock is held (taken before this runs); a socket a server still listens on (another device's) is left alone
+  if (o.socket) await prepareSocket(o.socket);
   const served = await startHttp(newServer, {
     host: o.host,
     port: o.port,
