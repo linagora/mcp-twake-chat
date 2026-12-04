@@ -90,6 +90,15 @@ npx mcp-twake-ai setup
 
 ### Manual installation
 
+**Global install:**
+
+```bash
+npm install -g mcp-twake-chat   # or run it on demand: npx -y mcp-twake-chat
+mcp-twake-chat check            # verify the configuration
+```
+
+**From source:**
+
 ```bash
 git clone https://github.com/linagora/mcp-twake-chat.git
 cd mcp-twake-chat
@@ -168,7 +177,7 @@ Ref. 3f9a1c · Accept to do it now, refuse to cancel.
 
 **Shared mode.** This is the mode mcp-twake-ai uses to share one Chat server between the clients of an agent. With `MCP_TRANSPORT=http`, `MCP_HTTP_PORT=0` and `MCP_HTTP_STATE_FILE`, a client reads the state file, checks the server with its token, and joins it. `POST /mcp/shutdown` with the bearer token answers `202` and stops the server as `SIGTERM` does (store closed, state file removed); it exists only with a token, and is refused from another host or from a web page (an `Origin` header). `GET /mcp/proof?nonce=<32 to 128 hex characters>` answers `{"proof": HMAC-SHA256(token, "twake-chat-proof:" + nonce + ":" + port), "pid": …}` (`port`: the port the server listens on) without asking for the token: loopback is shared by every account of the machine, so a client checks that what listens on the port holds the token before it sends it there (same Host and Origin rules). When the device store is already held by another living process, the server exits with code `75` (`EX_TEMPFAIL`): another start won, join it.
 
-Check a configuration with `node build/index.js check`: it connects, prints the account, device, encryption state and room counts, and exits.
+Check a configuration with `mcp-twake-chat check` (`node build/index.js check` from source): it connects, prints the account, device, encryption state and room counts, and exits.
 
 ## Use it with your assistant
 
@@ -201,8 +210,10 @@ Hermes shows the approval prompts in the desktop app, the terminal or on your me
 claude mcp add twake-chat --scope user \
   -e MATRIX_USER_ID=@jane:example.com \
   -e "MATRIX_TOKEN_COMMAND=/usr/local/bin/mcp-twake-ai token chat --agent claude-code" \
-  -- node /path/to/mcp-twake-chat/build/index.js
+  -- npx -y mcp-twake-chat
 ```
+
+From source, end the command with `-- node /path/to/mcp-twake-chat/build/index.js` instead.
 
 Do not configure the same device in two clients at once in stdio mode: the second one is refused by the store lock. Use the HTTP daemon instead, or give each client its own device (`mcp-twake-ai login --chat --agent <id>`).
 
