@@ -101,6 +101,46 @@ describe('serveHttp (the shared mode)', () => {
     expect(existsSync(stateFile)).toBe(false);
   });
 
+  it.skipIf(process.platform === 'win32')('publishes a version 2 state on its socket, and removes the socket when it stops', async () => {
+    const dir = join(shortTemp(), 'agent');
+    const stateFile = join(dir, 'server.json');
+    const socket = join(dir, 'server.sock');
+    const served = await serveHttp(newServer, { host: '127.0.0.1', port: 0, socket, stateFile, version: '9.9.9', identity, onStop: () => {} });
+    const state = JSON.parse(readFileSync(stateFile, 'utf8'));
+    expect(state).toMatchObject({ version: 2, pid: process.pid, socket, url: 'http://localhost/mcp', deviceId: 'DEVICEONE' });
+    expect(lstatSync(dir).mode & 0o777).toBe(0o700);
+    expect((await overSocket(socket, '/mcp', { ...rpcPing, headers: { ...rpcPing.headers, authorization: `Bearer ${state.token}` } })).status).toBe(200);
+    await served.close();
+    expect(existsSync(stateFile)).toBe(false);
+    expect(existsSync(socket)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('replaces the socket of a server that died, and keeps a plain file in its place', async () => {
+    const dir = shortTemp();
+    const stateFile = join(dir, 'server.json');
+    const socket = join(dir, 'server.sock');
+    const dead = spawn(process.execPath, ['-e', "require('net').createServer().listen(process.argv[1])", socket], { stdio: 'ignore' });
+    for (let i = 0; i < 50 && !existsSync(socket); i++) await new Promise((r) => setTimeout(r, 50));
+    dead.kill('SIGKILL');
+    await new Promise((r) => dead.once('exit', r));
+    expect(lstatSync(socket).isSocket()).toBe(true);
+    const served = await serveHttp(newServer, { host: '127.0.0.1', port: 0, socket, stateFile, version: '9.9.9', identity, onStop: () => {} });
+    expect(JSON.parse(readFileSync(stateFile, 'utf8')).version).toBe(2);
+    await served.close();
+    writeFileSync(socket, 'keep me');
+    await expect(serveHttp(newServer, { host: '127.0.0.1', port: 0, socket, stateFile, version: '9.9.9', identity, onStop: () => {} })).rejects.toThrow(/not a socket/);
+    expect(readFileSync(socket, 'utf8')).toBe('keep me');
+    expect(existsSync(stateFile)).toBe(false);
+  });
+
+  it('still publishes a version 1 state over TCP', async () => {
+    const stateFile = join(temp(), 'agent', 'server.json');
+    const served = await serveHttp(newServer, { host: '127.0.0.1', port: 0, stateFile, version: '9.9.9', identity, onStop: () => {} });
+    expect(JSON.parse(readFileSync(stateFile, 'utf8'))).toMatchObject({ version: 1, url: served.url });
+    expect(JSON.parse(readFileSync(stateFile, 'utf8')).socket).toBeUndefined();
+    await served.close();
+  });
+
   it('copies the token of MCP_HTTP_TOKEN_FILE into the state file', async () => {
     const dir = temp();
     const tokenFile = join(dir, 'token');

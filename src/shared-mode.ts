@@ -5,9 +5,10 @@
  * written once the store is held (before this is called) and the port listens, and removed first when stopping.
  */
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { startHttp, type HttpOptions } from './http.js';
+import { prepareSocket, removeSocket } from './socket-file.js';
 import { removeStateFile, writeStateFile } from './state-file.js';
 
 /** a session whose client's event stream is closed and which says nothing for this long is gone */
@@ -16,6 +17,8 @@ const ORPHAN_MS = 60_000;
 export interface ServeOptions {
   host: string;
   port: number;
+  /** listen on this Unix socket instead of host:port (MCP_HTTP_SOCKET) */
+  socket?: string;
   tokenFile?: string;
   stateFile?: string;
   exitWhenIdleMs?: number;
@@ -28,9 +31,12 @@ export interface ServeOptions {
 
 export async function serveHttp(newServer: () => McpServer, o: ServeOptions): Promise<{ url: string; close(): Promise<void> }> {
   const secret = o.tokenFile ? readFileSync(o.tokenFile, 'utf8').trim() : o.stateFile ? randomBytes(32).toString('hex') : undefined;
+  // the store lock is held (taken before this runs): a socket left in our folder is a dead server's
+  if (o.socket) prepareSocket(o.socket);
   const served = await startHttp(newServer, {
     host: o.host,
     port: o.port,
+    socket: o.socket,
     secret,
     log: o.log,
     exitWhenIdleMs: o.exitWhenIdleMs,
@@ -43,26 +49,20 @@ export async function serveHttp(newServer: () => McpServer, o: ServeOptions): Pr
       o.onStop();
     },
   });
+  const ino = o.socket ? lstatSync(o.socket).ino : undefined;
   if (o.stateFile && secret) {
     const id = o.identity();
-    writeStateFile(o.stateFile, {
-      version: 1,
-      pid: process.pid,
-      url: served.url,
-      token: secret,
-      userId: id.userId,
-      deviceId: id.deviceId,
-      serverVersion: o.version,
-      startedAt: new Date().toISOString(),
-    });
+    const common = { pid: process.pid, token: secret, userId: id.userId, deviceId: id.deviceId, serverVersion: o.version, startedAt: new Date().toISOString() };
+    writeStateFile(o.stateFile, o.socket ? { version: 2, socket: o.socket, url: 'http://localhost/mcp', ...common } : { version: 1, url: served.url, ...common });
   }
-  o.log?.('info', `${o.version} ready on ${served.url}${secret ? ' (bearer token required)' : ''}`);
+  o.log?.('info', `${o.version} ready on ${o.socket ?? served.url}${secret ? ' (bearer token required)' : ''}`);
   return {
     url: served.url,
     close: async () => {
       // first: no client must find a server that is going
       if (o.stateFile) removeStateFile(o.stateFile, process.pid);
       await served.close();
+      if (o.socket && ino !== undefined) removeSocket(o.socket, ino);
     },
   };
 }

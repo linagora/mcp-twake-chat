@@ -6,16 +6,17 @@ import { randomBytes } from 'node:crypto';
  * What the shared HTTP mode publishes once it holds its store and listens (MCP_HTTP_STATE_FILE): a client finds the
  * server here, checks it with the token, and stops it with the token. Its existence proves both the lock and the port.
  */
-export interface SharedState {
-  version: 1;
+interface StateCommon {
   pid: number;
-  url: string;
   token: string;
   userId: string;
   deviceId: string;
   serverVersion: string;
   startedAt: string;
 }
+
+/** version 1: over TCP (url http://127.0.0.1:<port>/mcp); version 2: over the Unix socket it names (url http://localhost/mcp) */
+export type SharedState = (StateCommon & { version: 1; url: string }) | (StateCommon & { version: 2; socket: string; url: 'http://localhost/mcp' });
 
 /** Written whole (a temporary file, then a rename), 0600 in a 0700 folder: a reader never sees half of it. */
 export function writeStateFile(file: string, state: SharedState): void {
