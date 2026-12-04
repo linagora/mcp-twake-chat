@@ -3,15 +3,15 @@
  * the server listens and removed when it stops, a token drawn here and written nowhere else, exit 75 on a held store.
  */
 import { spawn } from 'node:child_process';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { describe, expect, it } from 'vitest';
-import { startHttp } from '../src/http.js';
+import { startHttp, tokenProof } from '../src/http.js';
 import { serveHttp } from '../src/shared-mode.js';
 
 const newServer = () => new McpServer({ name: 't', version: '0' });
@@ -30,6 +30,48 @@ describe('startHttp', () => {
     expect(s.port).toBeGreaterThan(0);
     const r = await ping(s.url, 'k');
     expect(r.status).toBe(200);
+    await s.close();
+  });
+});
+
+/** An HTTP request over a Unix socket (Host: localhost, as clients send it). */
+const overSocket = (socket: string, path: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) =>
+  new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = request({ socketPath: socket, path, method: init.method ?? 'GET', headers: { host: 'localhost', ...init.headers } }, (res) => {
+      let body = '';
+      res.on('data', (c: Buffer) => (body += c.toString()));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+    });
+    req.on('error', reject);
+    req.end(init.body);
+  });
+const shortTemp = () => {
+  const dir = mkdtempSync('/tmp/chat-shared-');
+  chmodSync(dir, 0o700);
+  return dir;
+};
+const rpcPing = { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }) };
+
+describe.skipIf(process.platform === 'win32')('startHttp on a Unix socket', () => {
+  it('listens on the socket only (no TCP port), 0600, and answers there', async () => {
+    const socket = join(shortTemp(), 'server.sock');
+    const s = await startHttp(newServer, { host: '127.0.0.1', port: 0, socket, secret: 'k' });
+    expect(s.url).toBe('http://localhost/mcp');
+    expect(s.port).toBe(0);
+    expect(lstatSync(socket).isSocket()).toBe(true);
+    expect(lstatSync(socket).mode & 0o777).toBe(0o600);
+    const r = await overSocket(socket, '/mcp', { ...rpcPing, headers: { ...rpcPing.headers, authorization: 'Bearer k' } });
+    expect(r.status).toBe(200);
+    await s.close();
+  });
+
+  it('accepts the localhost host only, and binds the proof to the socket path', async () => {
+    const socket = join(shortTemp(), 'server.sock');
+    const s = await startHttp(newServer, { host: '127.0.0.1', port: 0, socket, secret: 'k' });
+    expect((await overSocket(socket, '/mcp', { ...rpcPing, headers: { ...rpcPing.headers, authorization: 'Bearer k', host: 'localhost:3995' } })).status).toBe(403);
+    const nonce = 'ab'.repeat(16);
+    const proof = JSON.parse((await overSocket(socket, `/mcp/proof?nonce=${nonce}`)).body) as { proof: string };
+    expect(proof.proof).toBe(tokenProof('k', nonce, socket));
     await s.close();
   });
 });
