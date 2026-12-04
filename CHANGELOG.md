@@ -4,6 +4,9 @@ All notable changes to mcp-twake-chat are documented here. The format follows [K
 
 ## [Unreleased]
 
+### Added
+- The shared mode listens on a Unix socket on Linux and macOS (`MCP_HTTP_SOCKET`, set by mcp-twake-ai 0.5.0): no TCP port, and no other account of the machine can reach the server or take its address after it died. Its folder must be this account's and closed to others; a socket a dead server left is replaced, nothing else is removed. The state file is then version 2, and the proof is bound to the socket path. Windows keeps loopback TCP and the proof. `package.json` declares `"sharedHttp": 2`. Fixes #23.
+
 ## [0.7.2] - 2026-12-04
 
 ### Fixed
