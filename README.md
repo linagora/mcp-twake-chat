@@ -63,6 +63,7 @@ It speaks the open [Matrix](https://spec.matrix.org) Client-Server API through [
 - **End-to-end encryption**: Rust crypto (WASM) with a persistent store (IndexedDB emulated on SQLite, encrypted with a 32-byte key kept in a `0600` file). On first start the server unlocks your secret storage with your recovery key, imports the cross-signing keys, signs its own device and restores the server key backup; later starts use the local store only.
 - **Recovery key**: read from the Twake ToM vault, where Twake Chat stores it (`MATRIX_E2EE_RECOVERY=tom`), or from a file (`key`), or not at all (`off`: only messages received after the first start are readable).
 - **One device, one process**: the crypto store is locked by the running process. To share one device between several assistants, run the server once with the **HTTP transport** and point every client to it.
+- **Quick restarts**: the server keeps its sync with the homeserver next to the crypto store, and saves it when it stops. A start resumes from it with an incremental sync instead of syncing every room again, and answers once it has caught up (see [SECURITY.md](SECURITY.md) for what this store holds).
 - **Unread messages computed like a client**: from your read receipt and read marker, because servers often return no notification count when push rules mute rooms.
 - **Mentions in encrypted rooms**: found client-side (`m.mentions`, or your name in the text), which server-side notifications cannot see.
 - **Rooms by name**: every tool accepts a room id, an alias, a DM partner id or a name, case and accents ignored; ambiguous names return the candidates.
@@ -156,8 +157,8 @@ Ref. 3f9a1c · Accept to do it now, refuse to cancel.
 | `MATRIX_HOMESERVER_URL` | Client-Server API URL | discovered from `https://<server>/.well-known/matrix/client` |
 | `TOM_URL` | Twake ToM server (directory, profiles, recovery vault) | discovered (`t.server`, else `m.identity_server`) |
 | `MATRIX_E2EE_RECOVERY` | `tom`, `key` (with `MATRIX_RECOVERY_KEY_FILE`) or `off` | `tom` |
-| `MATRIX_STORE_DIR` | Private directory of the encrypted crypto store | `~/.local/share/mcp-twake-chat` |
-| `MATRIX_STORE_KEY_FILE` | Key encrypting the store (created on first start, `0600`) | `<store dir>/store.key` |
+| `MATRIX_STORE_DIR` | Private directory of the encrypted crypto store and of the sync kept between starts | `~/.local/share/mcp-twake-chat` |
+| `MATRIX_STORE_KEY_FILE` | Key encrypting the crypto store (created on first start, `0600`) | `<store dir>/store.key` |
 | `MATRIX_DRAFTS_ROOM_NAME` | Name of the private drafts room | `Drafts` |
 | `MATRIX_DOWNLOAD_DIR` | The only folder `download_attachment` writes into (sub-folders allowed with `save_dir`) | `~/Downloads/twake-chat` |
 | `MATRIX_UPLOAD_DIR` | The only folder `send_file` reads from: copy a file there before sending it | `MATRIX_DOWNLOAD_DIR` |
@@ -272,6 +273,7 @@ See [SECURITY.md](SECURITY.md).
 | `[encrypted message: no key on this device (…)]` | The room key is in no backup you can open (messages older than your key backup, or never backed up). A new Twake Chat session has the same limit. |
 | `encryption bootstrap incomplete` in the logs | No recovery key in the ToM vault, or it does not unlock the secret storage: use `MATRIX_E2EE_RECOVERY=key`. |
 | `cannot discover the homeserver` | Set `MATRIX_HOMESERVER_URL`. |
+| `the sync store … cannot be read` in the logs | Nothing to do: that start synced every room, and the next one starts a new store. If `the sync store … cannot be removed` follows, delete the file it names while the server is stopped. |
 | `search_messages` says the index is still indexing | The background backfill of the history is running (see `search index ready` in the logs); recent messages are already searchable. |
 | An old encrypted message is not found | It could not be decrypted when indexed (no key in your backup), or it is older than `MATRIX_SEARCH_BACKFILL_DAYS`. |
 

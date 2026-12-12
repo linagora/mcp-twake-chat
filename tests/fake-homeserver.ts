@@ -1,0 +1,144 @@
+/**
+ * A homeserver as small as matrix-js-sdk and its Rust crypto need to start: joined rooms that can be renamed, the
+ * presence of another user (Synapse sends presence by default), a sync token that moves with each change, and the /sync
+ * requests it received, to tell a full sync from one that resumes (`since`). Long polls wait for a change or their
+ * timeout. A client that comes back (`since`, no timeout) gets what it missed after CATCH_UP_MS, as from a homeserver
+ * working it out. Each room has a member list (/members), which syncs leave to it.
+ */
+import { createServer, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+export interface SyncRequest {
+  since?: string;
+}
+
+export interface FakeHomeserver {
+  url: string;
+  /** every /sync it received, in order */
+  syncs: SyncRequest[];
+  /** the token of a client that is up to date */
+  token(): string;
+  /** a new name for a room, in the next sync */
+  rename(roomId: string, name: string): void;
+  /**
+   * who is in a room now, as its member list (/members) says: no sync tells it, as a sync that loads members lazily
+   * leaves out those who joined or left without posting since its token
+   */
+  setMembers(roomId: string, userIds: string[]): void;
+  close(): Promise<void>;
+}
+
+const CATCH_UP_MS = 500;
+
+const json = (res: ServerResponse, status: number, body: unknown) => {
+  if (res.destroyed || res.writableEnded) return;
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(body));
+};
+
+const joined = (state: unknown[], timeline: unknown[] = []) => ({
+  state: { events: state },
+  timeline: { events: timeline, limited: false, prev_batch: 'p0' },
+  ephemeral: { events: [] },
+  account_data: { events: [] },
+  unread_notifications: { notification_count: 0, highlight_count: 0 },
+});
+
+/** `rooms`: the name of each room the user joined, by room id */
+export async function startFakeHomeserver(userId: string, rooms: Record<string, string>): Promise<FakeHomeserver> {
+  const syncs: SyncRequest[] = [];
+  const names = { ...rooms };
+  const members: Record<string, string[]> = {};
+  /** each change, at the position of the token that follows it */
+  const changes: { position: number; roomId: string; event: unknown }[] = [];
+  let position = 1;
+  const token = () => `s${position}`;
+  const positionOf = (since: string) => Number(since.slice(1)) || 0;
+  const waiting = new Set<() => void>();
+
+  let events = 0;
+  const event = (type: string, content: unknown, stateKey = '') => {
+    events += 1;
+    return { type, state_key: stateKey, content, sender: userId, event_id: `$e${events}`, origin_server_ts: 1_700_000_000_000 + events };
+  };
+  const stateOf = (name: string) => [
+    event('m.room.create', { creator: userId, room_version: '10' }),
+    event('m.room.member', { membership: 'join' }, userId),
+    event('m.room.name', { name }),
+  ];
+
+  const sync = async (res: ServerResponse, since: string | undefined, timeout: number) => {
+    syncs.push({ since });
+    const missed = () => (since === undefined ? [] : changes.filter((c) => c.position > positionOf(since)));
+    if (since !== undefined && timeout === 0 && missed().length > 0) await new Promise((resolve) => setTimeout(resolve, CATCH_UP_MS));
+    // nothing new after a token: hold the long poll until a change, its timeout, or until the client gives up
+    if (since !== undefined && timeout > 0 && missed().length === 0) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(done, timeout);
+        function done() {
+          clearTimeout(timer);
+          waiting.delete(done);
+          resolve();
+        }
+        waiting.add(done);
+        res.on('close', done);
+      });
+    }
+    const join: Record<string, unknown> = {};
+    if (since === undefined) for (const [id, name] of Object.entries(names)) join[id] = joined(stateOf(name));
+    const timelines = new Map<string, unknown[]>();
+    for (const change of missed()) timelines.set(change.roomId, [...(timelines.get(change.roomId) ?? []), change.event]);
+    for (const [id, timeline] of timelines) join[id] = joined([], timeline);
+    json(res, 200, {
+      next_batch: token(),
+      rooms: { join, invite: {}, leave: {} },
+      account_data: { events: [] },
+      presence: { events: since === undefined ? [{ type: 'm.presence', sender: '@bob:example.com', content: { presence: 'online', last_active_ago: 1000 } }] : [] },
+      to_device: { events: [] },
+      device_lists: { changed: [], left: [] },
+      device_one_time_keys_count: { signed_curve25519: 50 },
+    });
+  };
+
+  const server = createServer(async (req, res) => {
+    for await (const _chunk of req); // the body is not needed
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const path = url.pathname;
+    if (path === '/_matrix/client/versions') return json(res, 200, { versions: ['v1.1', 'v1.5', 'v1.11', 'v1.12'], unstable_features: {} });
+    if (path === '/_matrix/client/v3/sync') return sync(res, url.searchParams.get('since') ?? undefined, Number(url.searchParams.get('timeout') ?? 0));
+    if (path.startsWith('/_matrix/client/v3/pushrules')) return json(res, 200, { global: { override: [], content: [], room: [], sender: [], underride: [] } });
+    if (/^\/_matrix\/client\/v3\/user\/[^/]+\/filter$/.test(path)) return json(res, 200, { filter_id: '1' });
+    if (path === '/_matrix/client/v3/keys/upload') return json(res, 200, { one_time_key_counts: { signed_curve25519: 50 } });
+    if (path === '/_matrix/client/v3/keys/query') return json(res, 200, { device_keys: {}, failures: {} });
+    if (path === '/_matrix/client/v3/room_keys/version') return json(res, 404, { errcode: 'M_NOT_FOUND', error: 'No current backup version' });
+    if (path.startsWith('/_matrix/client/v3/profile/')) return json(res, 200, { displayname: 'Alice Example' });
+    const roomMembers = /^\/_matrix\/client\/v3\/rooms\/([^/]+)\/members$/.exec(path);
+    if (roomMembers) {
+      const roomId = decodeURIComponent(roomMembers[1]);
+      const chunk = (members[roomId] ?? [userId]).map((member) => ({ ...event('m.room.member', { membership: 'join' }, member), sender: member, room_id: roomId }));
+      return json(res, 200, { chunk });
+    }
+    json(res, 404, { errcode: 'M_UNRECOGNIZED', error: `not in the fake homeserver: ${req.method} ${path}` });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    syncs,
+    token,
+    rename: (roomId, name) => {
+      position += 1;
+      names[roomId] = name;
+      changes.push({ position, roomId, event: event('m.room.name', { name }) });
+      for (const wake of [...waiting]) wake();
+    },
+    setMembers: (roomId, userIds) => {
+      members[roomId] = userIds;
+    },
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
