@@ -1,14 +1,15 @@
 /**
- * MatrixChat: the real ChatService, on matrix-js-sdk with the Rust crypto (WASM)
- * and a persistent, encrypted IndexedDB store emulated on SQLite (indexeddbshim).
+ * MatrixChat: the real ChatService, on matrix-js-sdk with the Rust crypto (WASM), and two
+ * persistent stores on IndexedDB emulated on SQLite (indexeddbshim): the crypto store, encrypted,
+ * and the sync kept between starts.
  *
- * Start-up order (validated by spikes 001-002):
- *   lock store -> crypto from store -> initial sync -> if keys missing locally:
- *   recovery key (ToM vault or file) -> SSSS -> cross-signing import + sign this device
- *   -> backup key -> restore backup.  Then a live sync keeps receiving room keys.
+ * Start-up order (validated by spikes 001-002; the saved sync since #43):
+ *   lock store -> saved sync -> crypto from store -> sync (resumed from the saved one, else initial)
+ *   -> if keys missing locally: recovery key (ToM vault or file) -> SSSS -> cross-signing import
+ *   + sign this device -> backup key -> restore backup.  Then a live sync keeps receiving room keys.
  */
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { basename } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { decryptAttachment, encryptAttachment } from './attachment.js';
 import { editContent, fileContent, textContent } from './content.js';
 import { guessMime, parseMxc, safeName, uniquePath } from './files.js';
@@ -26,6 +27,12 @@ export type Log = (level: 'debug' | 'info' | 'warn' | 'error', msg: string) => v
 const DRAFTS_ACCOUNT_DATA = 'ai.twake.mcp.drafts_room';
 const MESSAGE_TYPES = new Set(['m.room.message', 'm.room.encrypted', 'm.sticker', 'org.matrix.msc3381.poll.start', 'm.poll.start']);
 const RETRYABLE = new Set(['MEGOLM_UNKNOWN_INBOUND_SESSION_ID', 'HISTORICAL_MESSAGE_WORKING_BACKUP', 'MEGOLM_KEY_WITHHELD_FOR_UNVERIFIED_DEVICE']);
+/** The sync kept between starts: `dbName` of the SDK's IndexedDBStore, whose database is `matrix-js-sdk:<dbName>` */
+const SYNC_DB_NAME = 'mcp-twake-chat';
+/** indexeddbshim's file for that database: `D_` and its name, with `:` written `^13a` */
+const SYNC_DB_FILE = `D_matrix-js-sdk^13a${SYNC_DB_NAME}.sqlite`;
+/** Left next to that file by a start that could not remove it: the next start removes it before opening it */
+const SYNC_DB_REMOVE = `${SYNC_DB_FILE}.remove`;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Sdk = any;
@@ -50,6 +57,38 @@ async function loadSdk(storeDir: string, level: string) {
     return { sdk, decodeRecoveryKey };
   })();
   return sdkPromise;
+}
+
+/**
+ * Remove the sync store: its entry in indexeddbshim's list of databases, then its file, which deleteDatabase leaves
+ * (deleteDatabaseFiles: false). The next process starts a new store; this one keeps the broken one open, which Windows
+ * does not let it remove: the file is then left to the next start.
+ */
+async function forgetSyncStore(storeDir: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const request = globalThis.indexedDB.deleteDatabase(`matrix-js-sdk:${SYNC_DB_NAME}`);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error ?? new Error('deleteDatabase failed'));
+    request.onblocked = () => reject(new Error('the database is still open'));
+  });
+  try {
+    rmSync(join(storeDir, SYNC_DB_FILE), { force: true });
+  } catch {
+    writeFileSync(join(storeDir, SYNC_DB_REMOVE), '');
+  }
+}
+
+/** The file of a sync store an earlier start could not remove, before anything opens it: the store lock says none holds it. */
+function removeLeftSyncStore(storeDir: string, log: Log): void {
+  const marker = join(storeDir, SYNC_DB_REMOVE);
+  if (!existsSync(marker)) return;
+  const file = join(storeDir, SYNC_DB_FILE);
+  try {
+    rmSync(file, { force: true });
+    rmSync(marker);
+  } catch (e) {
+    log('warn', `the sync store ${file} cannot be removed (${(e as Error).message}): delete it while the server is stopped`);
+  }
 }
 
 export interface OpenOptions {
@@ -91,10 +130,19 @@ export class MatrixChat implements ChatService {
       const storageKey = loadOrCreateStoreKey(config.storeKeyFile);
       const { sdk, decodeRecoveryKey } = await loadSdk(config.storeDir, opts.sdkLogLevel ?? 'error');
 
+      // the sync of the previous start, next to the crypto store: a start resumes it instead of syncing every room again
+      removeLeftSyncStore(config.storeDir, log);
+      const store = new sdk.IndexedDBStore({ indexedDB: globalThis.indexedDB, dbName: SYNC_DB_NAME });
+      // but not the member lists: each start asks for them once, as before; a saved one would miss who joined or left
+      // while the server was stopped, which a sync that loads members lazily leaves out
+      store.getOutOfBandMembers = async () => null;
+      store.setOutOfBandMembers = async () => {};
+
       let recoveryKey: Uint8Array | undefined;
       let ssssKeyId: string | undefined;
       const client = sdk.createClient({
         baseUrl: endpoints.homeserverUrl,
+        store,
         accessToken: session.accessToken,
         refreshToken: 'broker', // any value: makes the SDK call tokenRefreshFunction on 401
         userId: config.userId,
@@ -110,6 +158,14 @@ export class MatrixChat implements ChatService {
         },
       });
       const chat = new MatrixChat(sdk, client, opts, lock, session.deviceId);
+      // only once the client holds it: loading the saved presence creates users through the client
+      await store.startup().catch(async (e: Error) => {
+        // a cache of the homeserver: without it, this start syncs every room
+        client.store = new sdk.MemoryStore();
+        const file = join(config.storeDir, SYNC_DB_FILE);
+        log('warn', `the sync store ${file} cannot be read (${e.message}): this start syncs every room, the next one starts a new store`);
+        await forgetSyncStore(config.storeDir).catch((f: Error) => log('warn', `the sync store ${file} cannot be removed (${f.message}): delete it while the server is stopped`));
+      });
 
       await client.initRustCrypto({ useIndexedDB: true, cryptoDatabasePrefix: 'mcp-twake-chat', storageKey });
       chat.startTokenRefresh();
@@ -161,8 +217,9 @@ export class MatrixChat implements ChatService {
   private startSync(): Promise<void> {
     return new Promise((resolve, reject) => {
       const to = setTimeout(() => reject(new Error('initial sync took more than 180 s')), 180_000);
-      this.client.on(this.sdk.ClientEvent.Sync, (state: string) => {
-        if (state === 'PREPARED') {
+      // a start that resumes is PREPARED twice: from the saved sync (fromCache), then after its first /sync
+      this.client.on(this.sdk.ClientEvent.Sync, (state: string, _previous: string | null, data?: { fromCache?: boolean }) => {
+        if (state === 'PREPARED' && !data?.fromCache) {
           clearTimeout(to);
           resolve();
         }
@@ -217,6 +274,8 @@ export class MatrixChat implements ChatService {
     this.stopped = true;
     if (this.refreshTimer) clearInterval(this.refreshTimer);
     this.client.stopClient();
+    // the SDK saves the sync at most every 5 minutes: the next start resumes from the last one
+    await this.client.store.save(true);
     await new Promise((r) => setTimeout(r, 1500)); // let IndexedDB flush
     this.index?.close();
     this.lock.release();
