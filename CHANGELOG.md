@@ -4,6 +4,8 @@ All notable changes to mcp-twake-chat are documented here. The format follows [K
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-12
+
 ### Changed
 - A start resumes the sync of the previous one instead of asking the homeserver for every room again: the server keeps the sync next to the crypto store (matrix-js-sdk's `IndexedDBStore`, on the IndexedDB already emulated on SQLite), saves it when it stops, and answers once it has caught up with the homeserver. On an account with 302 rooms, a start took 11 to 15 s, most of it the full sync; a start that resumes takes about 3 s. Room member lists are still asked once per start, as a saved one would miss who joined or left while the server was stopped. The first start after the update still makes a full sync, which creates the store. A store that cannot be read does not stop the server: that start syncs every room, and the next one starts a new store. SECURITY.md says what this store holds. Fixes #43.
 
