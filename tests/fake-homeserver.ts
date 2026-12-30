@@ -3,7 +3,8 @@
  * presence of another user (Synapse sends presence by default), a sync token that moves with each change, and the /sync
  * requests it received, to tell a full sync from one that resumes (`since`). Long polls wait for a change or their
  * timeout. A client that comes back (`since`, no timeout) gets what it missed after CATCH_UP_MS, as from a homeserver
- * working it out. Each room has a member list (/members), which syncs leave to it.
+ * working it out. Each room has a member list (/members), which syncs leave to it, and the messages posted to it
+ * (/messages, newest first).
  */
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -25,6 +26,16 @@ export interface FakeHomeserver {
    * leaves out those who joined or left without posting since its token
    */
   setMembers(roomId: string, userIds: string[]): void;
+  /** a message, in the next sync and in the room's history: a text, or the content of an encrypted one. Returns its id */
+  post(roomId: string, sender: string, content: string | Record<string, unknown>, ts: number): string;
+  /** a message emptied in the room's history, as a redaction leaves it */
+  redact(roomId: string, eventId: string): void;
+  /** the user has read a room up to this message, in the next sync */
+  markRead(roomId: string, eventId: string): void;
+  /** the user's rooms with each person (`m.direct`), in the first sync */
+  setDirect(rooms: Record<string, string[]>): void;
+  /** the rooms whose history was asked for (/messages), in order */
+  reads: string[];
   close(): Promise<void>;
 }
 
@@ -36,10 +47,10 @@ const json = (res: ServerResponse, status: number, body: unknown) => {
   res.end(JSON.stringify(body));
 };
 
-const joined = (state: unknown[], timeline: unknown[] = []) => ({
+const joined = (state: unknown[], timeline: unknown[] = [], ephemeral: unknown[] = []) => ({
   state: { events: state },
   timeline: { events: timeline, limited: false, prev_batch: 'p0' },
-  ephemeral: { events: [] },
+  ephemeral: { events: ephemeral },
   account_data: { events: [] },
   unread_notifications: { notification_count: 0, highlight_count: 0 },
 });
@@ -49,8 +60,12 @@ export async function startFakeHomeserver(userId: string, rooms: Record<string, 
   const syncs: SyncRequest[] = [];
   const names = { ...rooms };
   const members: Record<string, string[]> = {};
-  /** each change, at the position of the token that follows it */
-  const changes: { position: number; roomId: string; event: unknown }[] = [];
+  /** each change, at the position of the token that follows it; `ephemeral` for a read receipt */
+  const changes: { position: number; roomId: string; event: unknown; ephemeral: boolean }[] = [];
+  /** the messages of each room, oldest first */
+  const posted: Record<string, { event_id: string; content: unknown }[]> = {};
+  const reads: string[] = [];
+  let direct: Record<string, string[]> = {};
   let position = 1;
   const token = () => `s${position}`;
   const positionOf = (since: string) => Number(since.slice(1)) || 0;
@@ -85,14 +100,16 @@ export async function startFakeHomeserver(userId: string, rooms: Record<string, 
       });
     }
     const join: Record<string, unknown> = {};
-    if (since === undefined) for (const [id, name] of Object.entries(names)) join[id] = joined(stateOf(name));
-    const timelines = new Map<string, unknown[]>();
-    for (const change of missed()) timelines.set(change.roomId, [...(timelines.get(change.roomId) ?? []), change.event]);
-    for (const [id, timeline] of timelines) join[id] = joined([], timeline);
+    if (since === undefined) for (const [id, name] of Object.entries(names)) join[id] = joined(stateOf(name), posted[id]);
+    const news = missed();
+    for (const id of new Set(news.map((c) => c.roomId))) {
+      const eventsOf = (ephemeral: boolean) => news.filter((c) => c.roomId === id && c.ephemeral === ephemeral).map((c) => c.event);
+      join[id] = joined([], eventsOf(false), eventsOf(true));
+    }
     json(res, 200, {
       next_batch: token(),
       rooms: { join, invite: {}, leave: {} },
-      account_data: { events: [] },
+      account_data: { events: since === undefined ? [{ type: 'm.direct', content: direct }] : [] },
       presence: { events: since === undefined ? [{ type: 'm.presence', sender: '@bob:example.com', content: { presence: 'online', last_active_ago: 1000 } }] : [] },
       to_device: { events: [] },
       device_lists: { changed: [], left: [] },
@@ -118,19 +135,47 @@ export async function startFakeHomeserver(userId: string, rooms: Record<string, 
       const chunk = (members[roomId] ?? [userId]).map((member) => ({ ...event('m.room.member', { membership: 'join' }, member), sender: member, room_id: roomId }));
       return json(res, 200, { chunk });
     }
+    const roomMessages = /^\/_matrix\/client\/v3\/rooms\/([^/]+)\/messages$/.exec(path);
+    if (roomMessages) {
+      const roomId = decodeURIComponent(roomMessages[1]);
+      reads.push(roomId);
+      const newest = [...(posted[roomId] ?? [])].reverse();
+      const from = Number(url.searchParams.get('from') ?? 0);
+      const end = from + Number(url.searchParams.get('limit') ?? 10);
+      return json(res, 200, { start: String(from), chunk: newest.slice(from, end), ...(end < newest.length ? { end: String(end) } : {}) });
+    }
     json(res, 404, { errcode: 'M_UNRECOGNIZED', error: `not in the fake homeserver: ${req.method} ${path}` });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
+  const change = (roomId: string, what: unknown, ephemeral = false) => {
+    position += 1;
+    changes.push({ position, roomId, event: what, ephemeral });
+    for (const wake of [...waiting]) wake();
+  };
   return {
     url: `http://127.0.0.1:${port}`,
     syncs,
+    reads,
     token,
     rename: (roomId, name) => {
-      position += 1;
       names[roomId] = name;
-      changes.push({ position, roomId, event: event('m.room.name', { name }) });
-      for (const wake of [...waiting]) wake();
+      change(roomId, event('m.room.name', { name }));
+    },
+    post: (roomId, sender, content, ts) => {
+      events += 1;
+      const plain = typeof content === 'string';
+      const message = { type: plain ? 'm.room.message' : 'm.room.encrypted', sender, event_id: `$m${events}`, origin_server_ts: ts, content: plain ? { msgtype: 'm.text', body: content } : content };
+      posted[roomId] = [...(posted[roomId] ?? []), message];
+      change(roomId, message);
+      return message.event_id;
+    },
+    redact: (roomId, eventId) => {
+      for (const message of posted[roomId] ?? []) if (message.event_id === eventId) message.content = {};
+    },
+    markRead: (roomId, eventId) => change(roomId, { type: 'm.receipt', content: { [eventId]: { 'm.read': { [userId]: { ts: Date.now() } } } } }, true),
+    setDirect: (map) => {
+      direct = map;
     },
     setMembers: (roomId, userIds) => {
       members[roomId] = userIds;

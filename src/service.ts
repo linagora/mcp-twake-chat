@@ -30,9 +30,28 @@ export interface UnreadRoom {
   truncated: boolean;
 }
 
-export interface MentionHit {
+/** A message, with the room it is in. */
+export interface RoomMessage {
   room: RoomView;
   message: MessageView;
+}
+
+export interface ReceivedQuery {
+  /** epoch ms */
+  since: number;
+  limit: number;
+  kind?: RoomView['kind'];
+  /** only what follows the user's read receipt */
+  unreadOnly?: boolean;
+}
+
+export interface Received {
+  /** newest first */
+  messages: RoomMessage[];
+  /** true when there may be more than returned */
+  truncated: boolean;
+  /** messages left out because this device has no key for them */
+  unreadable: number;
 }
 
 export interface SearchRequest {
@@ -92,7 +111,9 @@ export interface ChatService {
   messages(roomId: string, query: MessageQuery): Promise<Page>;
   thread(roomId: string, rootId: string, limit: number): Promise<MessageView[]>;
   unread(perRoom: number, maxRooms: number, kind?: RoomView['kind']): Promise<UnreadRoom[]>;
-  mentions(sinceMs: number, limit: number): Promise<MentionHit[]>;
+  mentions(sinceMs: number, limit: number): Promise<RoomMessage[]>;
+  /** What other people sent, across rooms and direct messages. */
+  received(q: ReceivedQuery): Promise<Received>;
   /** Post a draft in the private drafts room; never in the target room. */
   postDraft(text: string, target?: RoomView): Promise<{ roomId: string; roomName: string; eventId: string }>;
 
