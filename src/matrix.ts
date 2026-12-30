@@ -685,8 +685,17 @@ export class MatrixChat implements ChatService {
 
   /** When the message the user has read up to in a room was sent (its timestamp, not the receipt's). */
   private async readUpTo(roomId: string): Promise<number | undefined> {
+    const me = this.opts.config.userId;
     const room = this.client.getRoom(roomId);
-    const readId: string | null = room?.getEventReadUpTo(this.opts.config.userId) ?? null;
+    const { Read, ReadPrivate } = this.sdk.ReceiptType;
+    // The SDK names that message only while it is loaded, and a sync brings the last events of a room only. The latest
+    // receipt names it all the same: the server's, or the one the SDK makes for a message the user sent
+    const latestReceipt = () =>
+      [Read, ReadPrivate]
+        .flatMap((type) => [true, false].map((fromServer) => room?.getReadReceiptForUserId(me, fromServer, type)))
+        .filter(Boolean)
+        .sort((a, b) => b.data.ts - a.data.ts)[0];
+    const readId: string | undefined = room?.getEventReadUpTo(me) ?? latestReceipt()?.eventId;
     if (!readId) return undefined;
     return room.findEventById(readId)?.getTs() ?? (await this.client.fetchRoomEvent(roomId, readId).catch(() => undefined))?.origin_server_ts;
   }
