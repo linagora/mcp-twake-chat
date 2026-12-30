@@ -734,7 +734,8 @@ export class MatrixChat implements ChatService {
         const page = await this.messages(room.id, { limit: 100, since: Math.max(q.since, (readTs ?? -1) + 1) });
         if (page.next) truncated = true;
         for (const message of page.messages) {
-          if (message.sender === me || message.kind === 'deleted') continue;
+          // the edit of a message the user has read, or older than `since`, does not make it new
+          if (message.sender === me || message.kind === 'deleted' || message.editOnly) continue;
           // left out until its key arrives: listed without its text, it would count as seen and never be read
           if (message.kind === 'undecryptable') unreadable++;
           else found.push({ room, message });

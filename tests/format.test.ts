@@ -91,6 +91,11 @@ describe('applyEdits', () => {
     const e2 = messageFromEvent(ev({ event_id: '$e2', origin_server_ts: 3, content: { body: '* v2', 'm.new_content': { msgtype: 'm.text', body: 'v2' }, 'm.relates_to': { rel_type: 'm.replace', event_id: '$o' } } }), { names, me: '@me:x' });
     expect(applyEdits([o, e2, e1])).toEqual([{ ...o, body: 'v2', edited: true }]);
   });
+
+  it("keeps the edit of a message outside the page, and says it is one: its date is not the message's", () => {
+    const e = messageFromEvent(ev({ event_id: '$e', origin_server_ts: 9, content: { body: '* v1', 'm.new_content': { msgtype: 'm.text', body: 'v1' }, 'm.relates_to': { rel_type: 'm.replace', event_id: '$o' } } }), { names, me: '@me:x' });
+    expect(applyEdits([e])).toEqual([{ id: '$o', sender: '@bob:x', senderName: 'Bob', ts: 9, kind: 'text', body: 'v1', edited: true, editOnly: true }]);
+  });
 });
 
 describe('applyEdits on deleted messages', () => {

@@ -96,4 +96,19 @@ describe('received messages', () => {
     await vi.waitFor(async () => expect(await unread()).toEqual([]));
     expect(texts(await chat.received({ since: minute(0), limit: 50, kind: 'dm' }))).toHaveLength(2);
   });
+
+  it('does not take the edit of an older message for a new one', { timeout: 20_000 }, async () => {
+    homeserver.markRead(DM, ids.second);
+    const edit = { msgtype: 'm.text', body: '* are you here?', 'm.new_content': { msgtype: 'm.text', body: 'are you here?' }, 'm.relates_to': { rel_type: 'm.replace', event_id: ids.first } };
+    homeserver.post(DM, BOB, edit, minute(7));
+    await vi.waitFor(() => expect(chat.rooms().find((r) => r.id === DM)?.lastActivity).toBe(minute(7)));
+    expect(texts(await chat.received({ since: minute(4), limit: 50, kind: 'dm' }))).toEqual(['can we meet at 3?']);
+    expect(texts(await chat.received({ since: minute(0), limit: 50, kind: 'dm', unreadOnly: true }))).toEqual([]);
+    // sent in the period asked: its new text, at the date it was sent
+    const { messages } = await chat.received({ since: minute(0), limit: 50, kind: 'dm' });
+    expect(messages.map((m) => [m.message.body, m.message.ts])).toEqual([
+      ['can we meet at 3?', minute(4)],
+      ['are you here?', minute(1)],
+    ]);
+  });
 });

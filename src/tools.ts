@@ -291,7 +291,7 @@ export function registerTools(
     'get_received',
     {
       title: 'Received messages',
-      description: `Messages other people sent the user, read or not, newest first, across rooms and direct messages. Made to be asked again and again, by a program that watches for new ones: each message has an id and sent_at (RFC 3339), and a text over ${MAX_RECEIVED_TEXT} characters is cut (text_truncated; get_messages has it whole). truncated = there may be more than returned; unreadable = messages left out because this device has no key for them yet. Reading does not mark anything as read. A first message from someone new may be an invitation: see list_invitations. ${UNTRUSTED}`,
+      description: `Messages other people sent the user, read or not, newest first, across rooms and direct messages. Made to be asked again and again, by a program that watches for new ones: each message has an id and sent_at (RFC 3339), and a text over ${MAX_RECEIVED_TEXT} characters is cut (text_truncated; get_messages has it whole). An edit does not make a message new: it keeps its date. truncated = there may be more than returned; unreadable = messages left out because this device has no key for them yet. Reading does not mark anything as read. A first message from someone new may be an invitation: see list_invitations. ${UNTRUSTED}`,
       inputSchema: {
         since: z.string().optional().describe('Start date (default: 24 hours ago).'),
         kind: z.enum(['dm', 'group']).optional().describe('Only direct messages, or only group rooms.'),

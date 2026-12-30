@@ -27,7 +27,10 @@ export interface FakeHomeserver {
    * leaves out those who joined or left without posting since its token
    */
   setMembers(roomId: string, userIds: string[]): void;
-  /** a message, in the next sync and in the room's history: a text, or the content of an encrypted one. Returns its id */
+  /**
+   * a message, in the next sync and in the room's history: a text, or a whole content (an edit; an encrypted message, when
+   * it has an `algorithm`). Returns its id
+   */
   post(roomId: string, sender: string, content: string | Record<string, unknown>, ts: number): string;
   /** a message emptied in the room's history, as a redaction leaves it */
   redact(roomId: string, eventId: string): void;
@@ -176,8 +179,8 @@ export async function startFakeHomeserver(userId: string, rooms: Record<string, 
     },
     post: (roomId, sender, content, ts) => {
       events += 1;
-      const plain = typeof content === 'string';
-      const message = { type: plain ? 'm.room.message' : 'm.room.encrypted', sender, event_id: `$m${events}`, origin_server_ts: ts, content: plain ? { msgtype: 'm.text', body: content } : content };
+      const whole = typeof content === 'string' ? { msgtype: 'm.text', body: content } : content;
+      const message = { type: 'algorithm' in whole ? 'm.room.encrypted' : 'm.room.message', sender, event_id: `$m${events}`, origin_server_ts: ts, content: whole };
       posted[roomId] = [...(posted[roomId] ?? []), message];
       change(roomId, message);
       return message.event_id;
