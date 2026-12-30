@@ -81,6 +81,11 @@ export function fold(s: string): string {
   return s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
+/** A text cut after `max` characters, never through an emoji: strict JSON parsers refuse an answer that holds half of one. */
+export function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')}…` : text;
+}
+
 /** Remove the `> <@user> quoted text` block clients prepend to replies. */
 export function stripReplyFallback(body: string, isReply = false): string {
   if (!isReply || !body.startsWith('> ')) return body;

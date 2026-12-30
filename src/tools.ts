@@ -2,7 +2,7 @@ import { statSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { formatTime, matchRooms, type MessageView, type RoomView } from './format.js';
+import { clip, formatTime, matchRooms, type MessageView, type RoomView } from './format.js';
 import type { ChatService, Directory, NewRoom, ReceivedQuery, SearchRequest } from './service.js';
 import { assertInside } from './files.js';
 import { Approver, ApprovalUnavailable, NotApproved, WRITE_TOOLS, type ApprovalMode, type Language } from './approval.js';
@@ -310,12 +310,12 @@ export function registerTools(
         truncated,
         unreadable,
         messages: messages.map(({ room, message }) => {
-          const long = (message.body?.length ?? 0) > MAX_RECEIVED_TEXT;
+          const body = message.body && clip(message.body, MAX_RECEIVED_TEXT);
           return {
             sent_at: new Date(message.ts).toISOString(),
             room: { room_id: room.id, name: room.name, kind: room.kind },
-            ...msgOut(long ? { ...message, body: `${message.body!.slice(0, MAX_RECEIVED_TEXT)}…` } : message),
-            text_truncated: long || undefined,
+            ...msgOut({ ...message, body }),
+            text_truncated: body !== message.body || undefined,
           };
         }),
       };

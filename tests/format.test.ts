@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyEdits, fold, formatTime, matchRooms, messageFromEvent, stripReplyFallback, type RawEvent, type RoomView } from '../src/format.js';
+import { applyEdits, clip, fold, formatTime, matchRooms, messageFromEvent, stripReplyFallback, type RawEvent, type RoomView } from '../src/format.js';
 
 const ev = (over: Partial<RawEvent> & { content?: Record<string, unknown> }): RawEvent => ({
   event_id: '$e1',
@@ -95,6 +95,16 @@ describe('applyEdits', () => {
   it("keeps the edit of a message outside the page, and says it is one: its date is not the message's", () => {
     const e = messageFromEvent(ev({ event_id: '$e', origin_server_ts: 9, content: { body: '* v1', 'm.new_content': { msgtype: 'm.text', body: 'v1' }, 'm.relates_to': { rel_type: 'm.replace', event_id: '$o' } } }), { names, me: '@me:x' });
     expect(applyEdits([e])).toEqual([{ id: '$o', sender: '@bob:x', senderName: 'Bob', ts: 9, kind: 'text', body: 'v1', edited: true, editOnly: true }]);
+  });
+});
+
+describe('clip', () => {
+  it('cuts a text that is too long, never through an emoji', () => {
+    expect(clip('four', 4)).toBe('four');
+    expect(clip('fives', 4)).toBe('five…');
+    expect(clip('ab😀cd', 4)).toBe('ab😀…');
+    // half an emoji is no text: strict JSON parsers refuse the whole answer
+    expect(clip('abc😀d', 4)).toBe('abc…');
   });
 });
 
