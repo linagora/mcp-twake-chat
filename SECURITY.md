@@ -6,7 +6,7 @@ mcp-twake-chat gives an AI assistant access to private conversations in [Twake.a
 
 | Version | Supported |
 |---|---|
-| 0.9.x | ✅ |
+| 0.10.x | ✅ |
 | older | ❌ |
 
 ## Reporting a vulnerability
