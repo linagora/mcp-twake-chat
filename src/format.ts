@@ -44,6 +44,8 @@ export interface MessageView {
   threadRoot?: string;
   mentionsMe?: boolean;
   edited?: boolean;
+  /** the edit of a message outside the page: `ts` is when it was edited, not when it was sent */
+  editOnly?: boolean;
   attachment?: Attachment;
   /** set on edit events only; consumed by applyEdits */
   replaces?: string;
@@ -77,6 +79,11 @@ export function formatTime(ms: number, timeZone: string): string {
 
 export function fold(s: string): string {
   return s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/** A text cut after `max` characters, never through an emoji: strict JSON parsers refuse an answer that holds half of one. */
+export function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')}…` : text;
 }
 
 /** Remove the `> <@user> quoted text` block clients prepend to replies. */
@@ -183,7 +190,7 @@ export function applyEdits(messages: MessageView[]): MessageView[] {
       // edit of a message outside the page: keep the newest edit alone
       if (!present.has(m.replaces) && latest.get(m.replaces) === m) {
         const { replaces, ...rest } = m;
-        out.push({ ...rest, id: replaces, edited: true });
+        out.push({ ...rest, id: replaces, edited: true, editOnly: true });
       }
       continue;
     }

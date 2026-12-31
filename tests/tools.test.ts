@@ -7,7 +7,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { registerTools, parseWhen } from '../src/tools.js';
-import type { ChatService, Directory, MessageQuery, NewRoom, SearchRequest } from '../src/service.js';
+import type { ChatService, Directory, MessageQuery, NewRoom, ReceivedQuery, SearchRequest } from '../src/service.js';
 import type { MessageView, RoomView } from '../src/format.js';
 
 /** Download folder of the tests (also the upload folder), with files send_file may read. */
@@ -56,6 +56,18 @@ class FakeChat implements ChatService {
   }
   async mentions(sinceMs: number) {
     return sinceMs < T(6) ? [{ room: ROOMS[0], message: msg({ id: '$men', mentionsMe: true, body: '@me look' }) }] : [];
+  }
+  asked: ReceivedQuery[] = [];
+  async received(q: ReceivedQuery) {
+    this.asked.push(q);
+    return {
+      messages: [
+        { room: ROOMS[0], message: msg({ id: '$new', ts: T(7), sender: '@az:x', senderName: 'Alice MARTIN', body: 'x'.repeat(2500) }) },
+        { room: ROOMS[1], message: msg({ id: '$before', ts: T(6, 30), body: 'le contrat est prêt' }) },
+      ],
+      truncated: false,
+      unreadable: 2,
+    };
   }
   async postDraft(text: string, target?: RoomView) {
     this.drafts.push({ text, target });
@@ -159,7 +171,7 @@ describe('tool catalogue', () => {
     const by = Object.fromEntries(tools.map((t) => [t.name, t]));
     const WRITE = ['send_message', 'react', 'edit_message', 'redact_message', 'send_file', 'join_room', 'leave_room', 'create_room', 'invite_user'];
     expect(Object.keys(by).sort()).toEqual(
-      ['approve_batch', 'create_draft', 'download_attachment', 'get_mentions', 'get_messages', 'get_room_info', 'get_thread', 'get_unread', 'get_user_profile', 'list_invitations', 'list_room_members', 'list_rooms', 'search_messages', 'search_users', 'whoami', ...WRITE].sort(),
+      ['approve_batch', 'create_draft', 'download_attachment', 'get_mentions', 'get_messages', 'get_received', 'get_room_info', 'get_thread', 'get_unread', 'get_user_profile', 'list_invitations', 'list_room_members', 'list_rooms', 'search_messages', 'search_users', 'whoami', ...WRITE].sort(),
     );
     for (const name of Object.keys(by).filter((n) => !['approve_batch', 'create_draft', 'download_attachment'].includes(n) && !WRITE.includes(n))) expect(by[name].annotations?.readOnlyHint).toBe(true);
     // approve_batch only asks the user: nothing written, nothing outside the server
@@ -230,6 +242,35 @@ describe('messages', () => {
     expect((await call('get_unread', { per_room: 1 })).data.rooms[0]).toMatchObject({ unread_messages: 1, truncated: true });
     const m = (await call('get_mentions', { since: '2026-11-01T06:00' })).data;
     expect(m.mentions[0]).toMatchObject({ room: { room_id: '!dm:x', name: 'Alice MARTIN' }, id: '$men', text: '@me look' });
+  });
+
+  it('lists received messages so that a program can tell the new ones: a single list, with ids and dates it can compare', async () => {
+    const r = (await call('get_received', { since: '2026-11-01T06:00' })).data;
+    expect(Object.keys(r).filter((k) => Array.isArray(r[k]))).toEqual(['messages']);
+    expect(r.messages[1]).toEqual({
+      id: '$before',
+      sent_at: '2026-11-01T06:30:00.000Z',
+      time: '2026-11-01 07:30',
+      room: { room_id: '!t:x', name: 'Équipe Twake', kind: 'group' },
+      from: 'Bob',
+      from_id: '@bob:x',
+      kind: 'text',
+      text: 'le contrat est prêt',
+    });
+    expect(r).toMatchObject({ since: '2026-11-01 06:00', truncated: false, unreadable: 2 });
+    expect(chat.asked[0]).toEqual({ since: Date.UTC(2026, 10, 1, 5), limit: 50 });
+  });
+
+  it('cuts a very long received message, and says so', async () => {
+    const [long] = (await call('get_received')).data.messages;
+    expect(long.text).toBe(`${'x'.repeat(2000)}…`);
+    expect(long.text_truncated).toBe(true);
+  });
+
+  it('asks for the last day of received messages by default, and passes the filters on', async () => {
+    await call('get_received', { kind: 'dm', unread_only: true, limit: 5 });
+    expect(chat.asked[0]).toMatchObject({ kind: 'dm', unreadOnly: true, limit: 5 });
+    expect(Math.abs(Date.now() - 86400000 - chat.asked[0].since)).toBeLessThan(5000);
   });
 });
 

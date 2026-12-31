@@ -17,7 +17,7 @@ import type { Config } from './config.js';
 import type { Endpoints } from './discovery.js';
 import { applyEdits, messageFromEvent, type MessageView, type RawEvent, type RoomView } from './format.js';
 import { SearchIndex, type SearchHit } from './search-index.js';
-import type { ChatService, EncryptionStatus, Identity, Invitation, Member, MentionHit, MessageQuery, NewRoom, Page, SearchRequest, SearchResult, UnreadRoom } from './service.js';
+import type { ChatService, EncryptionStatus, Identity, Invitation, Member, MessageQuery, NewRoom, Page, Received, ReceivedQuery, RoomMessage, SearchRequest, SearchResult, UnreadRoom } from './service.js';
 import { acquireStoreLock, loadOrCreateStoreKey } from './store.js';
 import type { TomClient } from './tom.js';
 import type { TokenSource } from './token.js';
@@ -683,6 +683,23 @@ export class MatrixChat implements ChatService {
     return applyEdits(await this.views(roomId, raws));
   }
 
+  /** When the message the user has read up to in a room was sent (its timestamp, not the receipt's). */
+  private async readUpTo(roomId: string): Promise<number | undefined> {
+    const me = this.opts.config.userId;
+    const room = this.client.getRoom(roomId);
+    const { Read, ReadPrivate } = this.sdk.ReceiptType;
+    // The SDK names that message only while it is loaded, and a sync brings the last events of a room only. The latest
+    // receipt names it all the same: the server's, or the one the SDK makes for a message the user sent
+    const latestReceipt = () =>
+      [Read, ReadPrivate]
+        .flatMap((type) => [true, false].map((fromServer) => room?.getReadReceiptForUserId(me, fromServer, type)))
+        .filter(Boolean)
+        .sort((a, b) => b.data.ts - a.data.ts)[0];
+    const readId: string | undefined = room?.getEventReadUpTo(me) ?? latestReceipt()?.eventId;
+    if (!readId) return undefined;
+    return room.findEventById(readId)?.getTs() ?? (await this.client.fetchRoomEvent(roomId, readId).catch(() => undefined))?.origin_server_ts;
+  }
+
   async unread(perRoom: number, maxRooms: number, kind?: RoomView['kind']): Promise<UnreadRoom[]> {
     const me = this.opts.config.userId;
     const rooms = this.rooms()
@@ -690,14 +707,7 @@ export class MatrixChat implements ChatService {
       .sort((a, b) => b.lastActivity - a.lastActivity)
       .slice(0, maxRooms);
     return mapLimit(rooms, 4, async (room) => {
-      // messages after the event the user has read up to (its timestamp, not the receipt's)
-      const r = this.client.getRoom(room.id);
-      const readId: string | null = r?.getEventReadUpTo(me) ?? null;
-      let readTs: number | undefined;
-      if (readId) {
-        readTs = r.findEventById(readId)?.getTs();
-        if (readTs === undefined) readTs = (await this.client.fetchRoomEvent(room.id, readId).catch(() => undefined))?.origin_server_ts;
-      }
+      const readTs = await this.readUpTo(room.id);
       const q: MessageQuery = readTs !== undefined ? { limit: perRoom + 1, since: readTs + 1 } : { limit: perRoom + 1 };
       const page = await this.messages(room.id, q);
       const others = page.messages.filter((m) => m.sender !== me);
@@ -705,7 +715,38 @@ export class MatrixChat implements ChatService {
     });
   }
 
-  async mentions(sinceMs: number, limit: number): Promise<MentionHit[]> {
+  async received(q: ReceivedQuery): Promise<Received> {
+    const me = this.opts.config.userId;
+    const left = this.rooms()
+      .filter((r) => r.lastActivity >= q.since && r.kind !== 'space' && (!q.kind || r.kind === q.kind) && (!q.unreadOnly || r.unread))
+      .sort((a, b) => b.lastActivity - a.lastActivity);
+    const found: RoomMessage[] = [];
+    let truncated = false;
+    let unreadable = 0;
+    while (left.length) {
+      // asked again and again by a program that watches it: rooms that cannot hold anything newer are not read
+      if (found.length >= q.limit && found[q.limit - 1].message.ts >= left[0].lastActivity) {
+        truncated = true;
+        break;
+      }
+      await mapLimit(left.splice(0, 4), 4, async (room) => {
+        const readTs = q.unreadOnly ? await this.readUpTo(room.id) : undefined;
+        const page = await this.messages(room.id, { limit: 100, since: Math.max(q.since, (readTs ?? -1) + 1) });
+        if (page.next) truncated = true;
+        for (const message of page.messages) {
+          // the edit of a message the user has read, or older than `since`, does not make it new
+          if (message.sender === me || message.kind === 'deleted' || message.editOnly) continue;
+          // left out until its key arrives: listed without its text, it would count as seen and never be read
+          if (message.kind === 'undecryptable') unreadable++;
+          else found.push({ room, message });
+        }
+      });
+      found.sort((a, b) => b.message.ts - a.message.ts);
+    }
+    return { messages: found.slice(0, q.limit), truncated: truncated || found.length > q.limit, unreadable };
+  }
+
+  async mentions(sinceMs: number, limit: number): Promise<RoomMessage[]> {
     const me = this.opts.config.userId;
     const rooms = this.rooms()
       .filter((r) => r.lastActivity >= sinceMs && r.kind !== 'space')

@@ -6,7 +6,7 @@
 
 ## What is it?
 
-`mcp-twake-chat` is a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server. MCP is the open standard that lets AI assistants (Claude Desktop, Claude Code, Hermes Agent, Cursor, VS Code and many others) use external tools. This server exposes your chat to the assistant as **24 tools**: rooms, messages, threads, unread messages, mentions, full-text search (encrypted rooms included), people, attachments, drafts and, when you allow it, sending and room management.
+`mcp-twake-chat` is a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server. MCP is the open standard that lets AI assistants (Claude Desktop, Claude Code, Hermes Agent, Cursor, VS Code and many others) use external tools. This server exposes your chat to the assistant as **25 tools**: rooms, messages, threads, unread messages, mentions, full-text search (encrypted rooms included), people, attachments, drafts and, when you allow it, sending and room management.
 
 It speaks the open [Matrix](https://spec.matrix.org) Client-Server API through [matrix-js-sdk](https://github.com/matrix-org/matrix-js-sdk) and its Rust cryptography, so it reads **end-to-end encrypted** rooms like any Matrix client. It works with Twake Chat and with any Matrix homeserver (Synapse, Conduit…); the Twake-specific extras (company directory, recovery vault) come from the [ToM server](https://github.com/linagora/ToM-Server).
 
@@ -37,13 +37,13 @@ It speaks the open [Matrix](https://spec.matrix.org) Client-Server API through [
 
 ## Features
 
-### 24 MCP tools
+### 25 MCP tools
 
 | Category | Tools |
 |---|---|
 | Account | `whoami` (account, device, encryption status) |
 | Rooms | `list_rooms` (filters: kind, unread, name), `get_room_info`, `list_room_members` |
-| Messages | `get_messages` (dates, pagination, edits applied, attachments described), `get_thread`, `get_unread`, `get_mentions` |
+| Messages | `get_messages` (dates, pagination, edits applied, attachments described), `get_thread`, `get_unread`, `get_mentions`, `get_received` (what others sent, across rooms and direct messages, for a program that watches for new messages) |
 | Search | `search_messages` (full text, encrypted rooms included; filters: room, sender, dates) |
 | Invitations | `list_invitations` |
 | Attachments | `download_attachment` (decrypts encrypted files) |
@@ -66,6 +66,7 @@ It speaks the open [Matrix](https://spec.matrix.org) Client-Server API through [
 - **Quick restarts**: the server keeps its sync with the homeserver next to the crypto store, and saves it when it stops. A start resumes from it with an incremental sync instead of syncing every room again, and answers once it has caught up (see [SECURITY.md](SECURITY.md) for what this store holds).
 - **Unread messages computed like a client**: from your read receipt and read marker, because servers often return no notification count when push rules mute rooms.
 - **Mentions in encrypted rooms**: found client-side (`m.mentions`, or your name in the text), which server-side notifications cannot see.
+- **New messages for an agent that watches**: `get_received` answers with one list, newest first, where each message has its `id` and an RFC 3339 `sent_at`, so that a program asking every few minutes knows which ones are new, in direct messages too, where nobody mentions you. `kind: "dm"` keeps to direct messages, `unread_only` to what you have not read on any device. An edit does not make a message new: it keeps its date. A message this device cannot decrypt yet is counted, not listed: it comes into the list with its text, once its key has arrived.
 - **Rooms by name**: every tool accepts a room id, an alias, a DM partner id or a name, case and accents ignored; ambiguous names return the candidates.
 - **No password, no OAuth flow inside**: short-lived access tokens come from an external broker you control.
 
