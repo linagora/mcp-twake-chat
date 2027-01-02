@@ -4,6 +4,12 @@ All notable changes to mcp-twake-chat are documented here. The format follows [K
 
 ## [Unreleased]
 
+## [0.10.1] - 2027-01-02
+
+### Security
+- The name of a room, or of the person who wrote a message, stays on its line in an approval prompt. It comes from other people, who could add lines to the prompt, such as a second `Text:`.
+- A prompt tells the characters that do not show or that turn the text around them, as `�`, and the long blanks that would push the rest of a text out of sight.
+
 ## [0.10.0] - 2026-12-31
 
 ### Added
