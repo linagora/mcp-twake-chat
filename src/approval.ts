@@ -6,7 +6,8 @@
  */
 import { randomBytes } from 'node:crypto';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { BATCH_REF, batchHook } from './batch/index.js';
+import { asking, BATCH_REF, batchHook, cutsRequests, inFields, plainQuestion, saysYes, written } from './batch/index.js';
+import type { Action as Shown, Answer, Detail, Question } from './batch/index.js';
 import { seen, seenText } from './seen.js';
 
 export type ApprovalMode = 'elicit' | 'client';
@@ -56,6 +57,9 @@ export type Label = keyof (typeof LABELS)['en'];
 /** The details with lines of their own. Any other value has one: the name of a room may come from anyone, who would add lines to the request. */
 const TEXTS: readonly Label[] = ['text', 'new_text', 'caption'];
 
+/** What names an action in a list: the room it is made in, or the one it creates. */
+const ABOUT: readonly Label[] = ['room', 'name'];
+
 export interface ApprovalRequest {
   action: Action;
   details: [Label, string | undefined][];
@@ -69,17 +73,21 @@ export interface ApprovalOptions {
   as?: string;
 }
 
+/** The request in the user's words. */
+function asShown(req: ApprovalRequest, { language, as }: Pick<ApprovalOptions, 'language' | 'as'>): Shown {
+  const L = LABELS[language];
+  const details: Detail[] = as ? [[L.as, `${as} (${L.account})`]] : [];
+  for (const [label, given = ''] of req.details) {
+    const value = TEXTS.includes(label) ? seenText(given, language) : seen(given);
+    if (value) details.push([L[label], value]);
+  }
+  return { title: written(['Twake Chat', ACTIONS[req.action][language]], language), details, about: ABOUT.map((label) => L[label]) };
+}
+
 export function approvalMessage(req: ApprovalRequest, opts: Pick<ApprovalOptions, 'language' | 'as'>, ref: string): string {
   const L = LABELS[opts.language];
-  const sep = opts.language === 'fr' ? ' : ' : ': ';
-  const lines = [`Twake Chat${sep}${ACTIONS[req.action][opts.language]}`];
-  if (opts.as) lines.push(`${L.as}${sep}${opts.as} (${L.account})`);
-  for (const [label, given = ''] of req.details) {
-    const value = TEXTS.includes(label) ? seenText(given, opts.language) : seen(given);
-    if (value) lines.push(value.includes('\n') ? `${L[label]}${sep}\n${value}` : `${L[label]}${sep}${value}`);
-  }
-  lines.push('', `${L.ref} ${ref} · ${L.footer}`);
-  return lines.join('\n');
+  const { title, details } = asShown(req, opts);
+  return [title, ...details.map((detail) => written(detail, opts.language)), '', `${L.ref} ${ref} · ${L.footer}`].join('\n');
 }
 
 export class Approver {
@@ -102,8 +110,9 @@ export class Approver {
 
   /** Resolves when the user accepted; throws NotApproved or ApprovalUnavailable otherwise. */
   async confirm(req: ApprovalRequest): Promise<void> {
+    const shown = asShown(req, this.opts);
     // a call approved in a batch whose text did not change goes through; approve_batch describing it stops here
-    if (batchHook(() => approvalMessage(req, this.opts, BATCH_REF)) === 'approved') return;
+    if (batchHook(() => ({ ...shown, text: approvalMessage(req, this.opts, BATCH_REF) })) === 'approved') return;
     if (this.opts.mode === 'client') return;
     if (!this.server.getClientCapabilities()?.elicitation) {
       throw new ApprovalUnavailable(
@@ -111,28 +120,21 @@ export class Approver {
           'Use a client that supports elicitation, or set MATRIX_APPROVAL=client only if the client itself confirms every write tool with the user.',
       );
     }
-    const ref = randomBytes(3).toString('hex');
-    let action = 'cancel';
-    try {
-      const res = await this.server.elicitInput(
-        { mode: 'form', message: approvalMessage(req, this.opts, ref), requestedSchema: { type: 'object', properties: {} } },
-        { timeout: this.opts.timeoutMs },
-      );
-      action = res.action;
-    } catch {
-      action = 'cancel';
-    }
-    if (action !== 'accept') throw new NotApproved(action === 'decline' ? 'decline' : 'cancel');
+    const question = cutsRequests(this.server.getClientVersion())
+      ? inFields(shown, this.opts.language)
+      : plainQuestion(approvalMessage(req, this.opts, randomBytes(3).toString('hex')));
+    asking();
+    const answer = await this.ask(question);
+    if (!saysYes(answer, question)) throw new NotApproved(answer.action === 'cancel' ? 'cancel' : 'decline');
   }
 
-  /** The batch question (approve_batch): accepted or not, with the same request and timeout as confirm. */
-  async confirmText(message: string): Promise<boolean> {
-    if (this.opts.mode === 'client' || !this.server.getClientCapabilities()?.elicitation) return false;
+  /** Puts a question to the user, one action or a batch: a request that fails, or that nobody answers, is a cancel. */
+  async ask(question: Question): Promise<Answer> {
     try {
-      const res = await this.server.elicitInput({ mode: 'form', message, requestedSchema: { type: 'object', properties: {} } }, { timeout: this.opts.timeoutMs });
-      return res.action === 'accept';
+      const { action, content } = await this.server.elicitInput({ mode: 'form', ...question }, { timeout: this.opts.timeoutMs });
+      return { action, content };
     } catch {
-      return false;
+      return { action: 'cancel' };
     }
   }
 }

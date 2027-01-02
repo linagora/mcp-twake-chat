@@ -30,7 +30,7 @@ It speaks the open [Matrix](https://spec.matrix.org) Client-Server API through [
 - **Find**: "What did Alice say about the contract?", "Find the messages about the Atlas budget since September", even in end-to-end encrypted rooms that the homeserver cannot search; "Who is Bob Martin, and do we have a direct conversation?"
 - **Prepare answers safely**: "Draft a reply to Alice": the draft lands in your private *Drafts* room, never in the conversation.
 - **Encrypted rooms**: the server is a real Matrix device of your account, verified by cross-signing, and restores your key backup, so encrypted history is readable as in a new Twake Chat session.
-- **One approval for a series of actions**: before several actions (several messages, several invitations), the assistant can ask you once for the exact list with `approve_batch`. Each listed call then runs without another question, once, within 15 minutes, in the session that approved it; anything else, or anything changed since, asks as usual (see [Approving a series of writes at once](#approving-a-series-of-writes-at-once)).
+- **One approval for a series of actions**: for three actions or more (several messages, several invitations), the assistant asks you once for the exact list with `approve_batch`. Each approved call then runs without another question, once, within 15 minutes, in the session that approved it; anything else, or anything changed since, asks as usual (see [Approving a series of writes at once](#approving-a-series-of-writes-at-once)).
 - **From the command line**: `npx mcp-twake-chat call <tool>` and `npx mcp-twake-chat tools` run every tool from a terminal or a script, with the server's configuration. A write you type in a terminal is approved without a question (`--i` asks first); a write started by an agent is refused, since agents write through their MCP tools, which ask you; without a terminal (cron), a write needs `--yes --as <name>`, for a name you allowed once in a terminal (see [From the command line](#from-the-command-line)).
 - **One server for several clients**: in the shared HTTP mode, several clients share one server, and so one device: the server publishes its URL and token in a state file (`MCP_HTTP_STATE_FILE`), and stops on `POST /mcp/shutdown` with its token or once idle (`MCP_HTTP_EXIT_WHEN_IDLE_MS`). mcp-twake-ai runs one Chat server per agent this way (see **Shared mode** under [Other options](#other-options)).
 - **Sovereignty**: the server runs next to your assistant and talks directly to your homeserver.
@@ -146,6 +146,7 @@ Ref. 3f9a1c · Accept to do it now, refuse to cancel.
 ```
 
 - The prompt names the room and its kind (direct message, group room, space) with its member count, quotes the message being answered, reacted to, edited or deleted, and shows the exact text, file or invitees.
+- Claude Code shows four lines of a request and hides the rest. It gets the same request as a form: the first lines say what is done, and each line that follows is a field already at *yes*, so that you can read everything, in a window of 110 columns or more. Turn one to *no* to refuse the action; to accept it as it is, press ↑ twice from the first field, then Enter.
 - The server acts only on *accept*. A refusal, a dismissal, a timeout (`MATRIX_APPROVAL_TIMEOUT_MS`, 10 minutes) or an error sends nothing, and the tool tells the assistant not to retry.
 - A client without elicitation support gets an error and nothing is sent. Set `MATRIX_APPROVAL=client` only if your MCP client asks you to confirm every write tool itself.
 - `USER_LANGUAGE=fr` writes the prompts in French.
@@ -241,7 +242,31 @@ npx mcp-twake-chat call send_message --json @message.json
 
 ## Approving a series of writes at once
 
-Before a series of actions (several messages, several invitations), an agent can ask you once for the whole list with `approve_batch`: you see every action, numbered, in one approval. Each call that then carries the `batchId` and matches a listed action exactly runs without another question, once, within 15 minutes. A call that is not in the list, or whose target changed since you approved, asks as usual. A batch approves exactly what each action's approval text shows; it belongs to the session that approved it (over HTTP, one session), and is forgotten when that session ends. With `MATRIX_APPROVAL=client`, there is no batch.
+For three actions or more (several messages, several invitations), an agent asks you once for the whole list with `approve_batch`: what they all share comes first, then what each one does. In Claude Code, each action has its own *yes* or *no*: you can refuse some of them and approve the others.
+
+```
+Twake Chat: Send a message (3 times)
+As: Jane DOE (@jane:example.com) (your account)
+Each one runs only as listed, once, within 15 minutes.
+❯ 1. Bob DURAND:   Yes
+                   Room: Bob DURAND (direct message, end-to-end encrypted) ·
+  1. 2/2:          Yes
+                   @bob:example.com │ Text: Hello Bob, the demo is at 10.
+  2. Chloé PETIT:  Yes
+                   Room: Chloé PETIT (direct message, end-to-end encrypted) ·
+  2. 2/2:          Yes
+                   @chloe:example.com │ Text: Hello Chloé, the contract is ready.
+  3. Project X:    No
+                   Room: Project X (group room, 12 members, end-to-end encrypted)
+  3. 2/2:          Yes
+                   │ Text: The minutes are online.
+```
+
+- An action on several lines is refused as soon as one of them is at *no*.
+- Each call that then carries the `batchId` and matches an approved action exactly runs without another question, once, within 15 minutes. A call that is not in the list, or whose own approval text changed since you approved, asks as usual.
+- An action too long to be read in a list (over 1,800 characters of its own) is left out, and asks on its own. A list holds 50 actions, or 12,000 characters: the agent asks again for the rest.
+- A list with an action that cannot be done (a wrong argument, a room that does not exist) is refused before you are asked, and the agent told why.
+- A batch belongs to the session that approved it (over HTTP, one session), and is forgotten when that session ends. With `MATRIX_APPROVAL=client`, there is no batch.
 
 ## Recommended safe configuration
 
