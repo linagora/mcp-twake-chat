@@ -24,6 +24,13 @@ describe('files helpers', () => {
     expect(safeName('.hidden')).toBe('hidden');
   });
 
+  it('takes out of names what hides or turns over their text, and what no address can hold', () => {
+    expect(safeName('facture\u202Efdp.exe')).toBe('facture_fdp.exe');
+    expect(safeName('a\nb\u0000\u200B.txt')).toBe('a_b__.txt');
+    expect(safeName('photo\uD83D.png')).toBe('photo_.png');
+    for (const whole of ['👩\u200D💻.png', 'می\u200Cخواهم.pdf', 'Réunion 50 %.pdf']) expect(safeName(whole)).toBe(whole);
+  });
+
   it('never overwrites an existing file', () => {
     const d = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'chat-files-'));
     expect(uniquePath(d, 'a.pdf')).toBe(join(d, 'a.pdf'));

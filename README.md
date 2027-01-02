@@ -6,7 +6,7 @@
 
 ## What is it?
 
-`mcp-twake-chat` is a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server. MCP is the open standard that lets AI assistants (Claude Desktop, Claude Code, Hermes Agent, Cursor, VS Code and many others) use external tools. This server exposes your chat to the assistant as **25 tools**: rooms, messages, threads, unread messages, mentions, full-text search (encrypted rooms included), people, attachments, drafts and, when you allow it, sending and room management.
+`mcp-twake-chat` is a [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server. MCP is the open standard that lets AI assistants (Claude Desktop, Claude Code, Hermes Agent, Cursor, VS Code and many others) use external tools. This server exposes your chat to the assistant as **26 tools**: rooms, messages, threads, unread messages, mentions, full-text search (encrypted rooms included), people, attachments, drafts and, when you allow it, sending and room management.
 
 It speaks the open [Matrix](https://spec.matrix.org) Client-Server API through [matrix-js-sdk](https://github.com/matrix-org/matrix-js-sdk) and its Rust cryptography, so it reads **end-to-end encrypted** rooms like any Matrix client. It works with Twake Chat and with any Matrix homeserver (Synapse, Conduit…); the Twake-specific extras (company directory, recovery vault) come from the [ToM server](https://github.com/linagora/ToM-Server).
 
@@ -37,7 +37,7 @@ It speaks the open [Matrix](https://spec.matrix.org) Client-Server API through [
 
 ## Features
 
-### 25 MCP tools
+### 26 MCP tools
 
 | Category | Tools |
 |---|---|
@@ -46,7 +46,7 @@ It speaks the open [Matrix](https://spec.matrix.org) Client-Server API through [
 | Messages | `get_messages` (dates, pagination, edits applied, attachments described), `get_thread`, `get_unread`, `get_mentions`, `get_received` (what others sent, across rooms and direct messages, for a program that watches for new messages) |
 | Search | `search_messages` (full text, encrypted rooms included; filters: room, sender, dates) |
 | Invitations | `list_invitations` |
-| Attachments | `download_attachment` (decrypts encrypted files) |
+| Attachments | `get_attachment_file` (the file whole, for an assistant that reads it: see [Reading an attachment](#reading-an-attachment)), `download_attachment` (a local copy); both decrypt encrypted files |
 | People | `search_users` (company directory), `get_user_profile` |
 | Drafts | `create_draft` (private drafts room only) |
 | Write ⚠️ | `send_message` (Markdown, replies, threads, mentions), `react`, `edit_message`, `send_file` (encrypted in encrypted rooms) |
@@ -73,6 +73,12 @@ It speaks the open [Matrix](https://spec.matrix.org) Client-Server API through [
 ### Search in encrypted rooms
 
 The homeserver never sees the text of end-to-end encrypted messages, so it cannot search them. Like Element's desktop search, the server keeps a **local full-text index** (SQLite FTS5, built into Node) of the messages it can decrypt: new messages as they arrive, messages read through the tools, and a background backfill of the history (`MATRIX_SEARCH_BACKFILL_DAYS`, one year by default). After a restart it catches up on the messages received in the meantime. `search_messages` combines this index for encrypted rooms with the homeserver search for unencrypted rooms, checks that local hits were not deleted since they were indexed, and reports how complete the index is. The index holds message text in clear: it is stored next to the crypto store with `0600` permissions (see [SECURITY.md](SECURITY.md)), and `MATRIX_SEARCH_INDEX=off` disables it.
+
+### Reading an attachment
+
+`get_attachment_file` gives the file of a message whole, in the answer itself: first its name, type and size, then an embedded MCP resource (`twake-chat://attachments/<event id>/<name>`) with its bytes in base64. A file of an encrypted room is decrypted in memory, and nothing is written to the disk. Your MCP client must know how to read it; when it does not, `download_attachment` saves the file where local tools find it.
+
+A file over 5 MiB is refused before it is read, whatever its message says of its size. `MATRIX_MAX_FILE_MIB` raises this limit up to 20 MiB, for a client that takes larger answers. Base64 makes a file a third larger, and a client disconnects from a stdio server that sends it more than it takes at once: 10 MiB for a client made with the MCP SDK that did not raise this limit itself (a file of about 7.5 MiB), 16 MiB for Claude Code 2.1 (about 12 MiB).
 
 ## Requirements
 
@@ -164,6 +170,7 @@ Ref. 3f9a1c · Accept to do it now, refuse to cancel.
 | `MATRIX_DRAFTS_ROOM_NAME` | Name of the private drafts room | `Drafts` |
 | `MATRIX_DOWNLOAD_DIR` | The only folder `download_attachment` writes into (sub-folders allowed with `save_dir`) | `~/Downloads/twake-chat` |
 | `MATRIX_UPLOAD_DIR` | The only folder `send_file` reads from: copy a file there before sending it | `MATRIX_DOWNLOAD_DIR` |
+| `MATRIX_MAX_FILE_MIB` | The largest file `get_attachment_file` gives, in MiB, from `1` to `20` (see [Reading an attachment](#reading-an-attachment) before raising it) | `5` |
 | `MATRIX_APPROVAL` | `elicit`: the server asks you before every action in your name; `client`: your MCP client confirms | `elicit` |
 | `MATRIX_APPROVAL_TIMEOUT_MS` | How long an approval prompt waits for your answer | `600000` |
 | `USER_LANGUAGE` | Language of the approval prompts, `en` or `fr` | `en` |

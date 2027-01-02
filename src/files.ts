@@ -59,11 +59,26 @@ export function guessMime(name: string): string {
   return MIME[extname(name).toLowerCase()] ?? 'application/octet-stream';
 }
 
-/** Last path segment, without separators, drive colons or a leading dot. */
+/**
+ * Last path segment, without separators, drive colons or a leading dot, nor control or direction-changing characters, nor
+ * halves of characters, which no address can hold. Zero-width joiners stay: Persian words and emoji sequences need them.
+ */
 export function safeName(name: string): string {
   const base = name.split(/[\\/]/).pop() ?? '';
-  const clean = base.replace(/[:\0]/g, '_').replace(/^\.+/, '').trim();
+  const clean = base.replace(/:|(?!\p{Join_Control})[\p{Cc}\p{Cf}\p{Cs}]/gu, '_').replace(/^\.+/, '').trim();
   return clean || 'attachment';
+}
+
+/** The bytes of an answer, or undefined when it holds more than `max`: the rest is then left unread. */
+export async function bytesUpTo(res: Response, max: number): Promise<Uint8Array | undefined> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of res.body ?? []) {
+    size += chunk.length;
+    if (size > max) return undefined;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
 }
 
 /** `dir/name`, or `dir/name (n).ext` when the file already exists. */

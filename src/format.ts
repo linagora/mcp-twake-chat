@@ -65,8 +65,17 @@ export interface RoomView {
   /** server notification count (0 when the user's push rules mute the room) */
   notifications: number;
   highlights: number;
+  /** the last event of any kind: someone joining, a reaction… */
   lastActivity: number;
+  /** when the last message was sent, when it is among the events loaded */
+  lastMessage?: number;
+  /** when it is not: the last message is older than this */
+  noMessageSince?: number;
 }
+
+const latest = (r: RoomView): number => r.lastMessage ?? r.noMessageSince ?? r.lastActivity;
+/** The room with the latest message first. */
+export const byLatestMessage = (a: RoomView, b: RoomView): number => latest(b) - latest(a);
 
 export function formatTime(ms: number, timeZone: string): string {
   const parts = Object.fromEntries(
@@ -214,9 +223,8 @@ export function matchRooms(rooms: RoomView[], query: string): RoomView[] {
   if (exactId.length) return exactId;
   const fq = fold(q);
   if (!fq) return [];
-  const byRecent = (a: RoomView, b: RoomView) => b.lastActivity - a.lastActivity;
   const exactName = rooms.filter((r) => fold(r.name) === fq);
-  if (exactName.length) return exactName.sort(byRecent);
+  if (exactName.length) return exactName.sort(byLatestMessage);
   const words = fq.split(' ');
-  return rooms.filter((r) => words.every((w) => fold(`${r.name} ${r.alias ?? ''} ${r.dmUserId ?? ''}`).includes(w))).sort(byRecent);
+  return rooms.filter((r) => words.every((w) => fold(`${r.name} ${r.alias ?? ''} ${r.dmUserId ?? ''}`).includes(w))).sort(byLatestMessage);
 }

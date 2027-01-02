@@ -5,7 +5,7 @@
  * timeout. A client that comes back (`since`, no timeout) gets what it missed after CATCH_UP_MS, as from a homeserver
  * working it out. Each room has a member list (/members), which syncs leave to it, and the messages posted to it
  * (/messages, newest first, and /event/ for one of them). A sync brings the last events of a room only, as many as its
- * filter asks, or 10 as Synapse does.
+ * filter asks, or 10 as Synapse does. It keeps what a client sends, encrypted or not, and the files it uploads.
  */
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -29,7 +29,7 @@ export interface FakeHomeserver {
   setMembers(roomId: string, userIds: string[]): void;
   /**
    * a message, in the next sync and in the room's history: a text, or a whole content (an edit; an encrypted message, when
-   * it has an `algorithm`). Returns its id
+   * it has an `algorithm`; a reaction, when it annotates another event). Returns its id
    */
   post(roomId: string, sender: string, content: string | Record<string, unknown>, ts: number): string;
   /** a message emptied in the room's history, as a redaction leaves it */
@@ -40,6 +40,14 @@ export interface FakeHomeserver {
   setDirect(rooms: Record<string, string[]>): void;
   /** the rooms whose history was asked for (/messages), in order */
   reads: string[];
+  /** the files it has, by their mxc:// address: bytes, or what answers a download */
+  media: Map<string, Uint8Array | ((res: ServerResponse) => void)>;
+  /** the downloads it was asked for, in order: a path of the authenticated media (v1) or of the older ones (v3) */
+  downloads: string[];
+  /** whether it serves authenticated media; an older homeserver does not */
+  authenticatedMedia: boolean;
+  /** an event of a room, as it was sent */
+  event(roomId: string, eventId: string): { type: string; content: unknown } | undefined;
   close(): Promise<void>;
 }
 
@@ -62,15 +70,17 @@ const joined = (limit: number, state: unknown[], timeline: unknown[] = [], ephem
   unread_notifications: { notification_count: 0, highlight_count: 0 },
 });
 
-/** `rooms`: the name of each room the user joined, by room id */
-export async function startFakeHomeserver(userId: string, rooms: Record<string, string>): Promise<FakeHomeserver> {
+/** `rooms`: the name of each room the user joined, by room id; `encrypted`: those end-to-end encrypted */
+export async function startFakeHomeserver(userId: string, rooms: Record<string, string>, encrypted: string[] = []): Promise<FakeHomeserver> {
   const syncs: SyncRequest[] = [];
   const names = { ...rooms };
   const members: Record<string, string[]> = {};
   /** each change, at the position of the token that follows it; `ephemeral` for a read receipt */
   const changes: { position: number; roomId: string; event: unknown; ephemeral: boolean }[] = [];
   /** the messages of each room, oldest first */
-  const posted: Record<string, { event_id: string; origin_server_ts: number; content: unknown }[]> = {};
+  const posted: Record<string, { type: string; event_id: string; origin_server_ts: number; content: unknown }[]> = {};
+  const media: FakeHomeserver['media'] = new Map();
+  const downloads: string[] = [];
   /** the user's read receipts of each room */
   const receipts: Record<string, unknown[]> = {};
   const reads: string[] = [];
@@ -85,10 +95,11 @@ export async function startFakeHomeserver(userId: string, rooms: Record<string, 
     events += 1;
     return { type, state_key: stateKey, content, sender: userId, event_id: `$e${events}`, origin_server_ts: 1_700_000_000_000 + events };
   };
-  const stateOf = (name: string) => [
+  const stateOf = (id: string, name: string) => [
     event('m.room.create', { creator: userId, room_version: '10' }),
     event('m.room.member', { membership: 'join' }, userId),
     event('m.room.name', { name }),
+    ...(encrypted.includes(id) ? [event('m.room.encryption', { algorithm: 'm.megolm.v1.aes-sha2' })] : []),
   ];
 
   const sync = async (res: ServerResponse, since: string | undefined, timeout: number, limit: number) => {
@@ -109,7 +120,7 @@ export async function startFakeHomeserver(userId: string, rooms: Record<string, 
       });
     }
     const join: Record<string, unknown> = {};
-    if (since === undefined) for (const [id, name] of Object.entries(names)) join[id] = joined(limit, stateOf(name), posted[id], receipts[id]);
+    if (since === undefined) for (const [id, name] of Object.entries(names)) join[id] = joined(limit, stateOf(id, name), posted[id], receipts[id]);
     const news = missed();
     for (const id of new Set(news.map((c) => c.roomId))) {
       const eventsOf = (ephemeral: boolean) => news.filter((c) => c.roomId === id && c.ephemeral === ephemeral).map((c) => c.event);
@@ -127,9 +138,27 @@ export async function startFakeHomeserver(userId: string, rooms: Record<string, 
   };
 
   const server = createServer(async (req, res) => {
-    for await (const _chunk of req); // the body is not needed
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname;
+    const download = /^\/_matrix\/(client\/v1\/media|media\/v3)\/download\/([^/]+)\/([^/]+)$/.exec(path);
+    if (download) {
+      downloads.push(path);
+      if (download[1] === 'client/v1/media' && !homeserver.authenticatedMedia) return json(res, 404, { errcode: 'M_UNRECOGNIZED', error: 'no authenticated media here' });
+      if (download[1] === 'client/v1/media' && !req.headers.authorization) return json(res, 401, { errcode: 'M_MISSING_TOKEN', error: 'no token' });
+      const file = media.get(`mxc://${decodeURIComponent(download[2])}/${decodeURIComponent(download[3])}`);
+      if (!file) return json(res, 404, { errcode: 'M_NOT_FOUND', error: 'no such file' });
+      if (typeof file === 'function') return file(res);
+      return void res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': file.length }).end(file);
+    }
+    if (path === '/_matrix/media/v3/upload') {
+      const uri = `mxc://example.com/upload${media.size + 1}`;
+      media.set(uri, Buffer.concat(chunks));
+      return json(res, 200, { content_uri: uri });
+    }
+    const sent = /^\/_matrix\/client\/v3\/rooms\/([^/]+)\/send\/([^/]+)\/[^/]+$/.exec(path);
+    if (sent) return json(res, 200, { event_id: add(decodeURIComponent(sent[1]), userId, decodeURIComponent(sent[2]), JSON.parse(Buffer.concat(chunks).toString()), Date.now()) });
     if (path === '/_matrix/client/versions') return json(res, 200, { versions: ['v1.1', 'v1.5', 'v1.11', 'v1.12'], unstable_features: {} });
     if (path === '/_matrix/client/v3/sync') return sync(res, url.searchParams.get('since') ?? undefined, Number(url.searchParams.get('timeout') ?? 0), eventsAsked(url.searchParams.get('filter')));
     if (path.startsWith('/_matrix/client/v3/pushrules')) return json(res, 200, { global: { override: [], content: [], room: [], sender: [], underride: [] } });
@@ -168,22 +197,30 @@ export async function startFakeHomeserver(userId: string, rooms: Record<string, 
     changes.push({ position, roomId, event: what, ephemeral });
     for (const wake of [...waiting]) wake();
   };
-  return {
+  const add = (roomId: string, sender: string, type: string, content: unknown, ts: number) => {
+    events += 1;
+    const message = { type, sender, event_id: `$m${events}`, origin_server_ts: ts, content };
+    posted[roomId] = [...(posted[roomId] ?? []), message];
+    change(roomId, message);
+    return message.event_id;
+  };
+  const homeserver: FakeHomeserver = {
     url: `http://127.0.0.1:${port}`,
     syncs,
     reads,
+    media,
+    downloads,
+    authenticatedMedia: true,
+    event: (roomId, eventId) => posted[roomId]?.find((message) => message.event_id === eventId),
     token,
     rename: (roomId, name) => {
       names[roomId] = name;
       change(roomId, event('m.room.name', { name }));
     },
     post: (roomId, sender, content, ts) => {
-      events += 1;
-      const whole = typeof content === 'string' ? { msgtype: 'm.text', body: content } : content;
-      const message = { type: 'algorithm' in whole ? 'm.room.encrypted' : 'm.room.message', sender, event_id: `$m${events}`, origin_server_ts: ts, content: whole };
-      posted[roomId] = [...(posted[roomId] ?? []), message];
-      change(roomId, message);
-      return message.event_id;
+      const whole: Record<string, unknown> = typeof content === 'string' ? { msgtype: 'm.text', body: content } : content;
+      const reaction = (whole['m.relates_to'] as { rel_type?: string } | undefined)?.rel_type === 'm.annotation';
+      return add(roomId, sender, 'algorithm' in whole ? 'm.room.encrypted' : reaction ? 'm.reaction' : 'm.room.message', whole, ts);
     },
     redact: (roomId, eventId) => {
       for (const message of posted[roomId] ?? []) if (message.event_id === eventId) message.content = {};
@@ -207,4 +244,5 @@ export async function startFakeHomeserver(userId: string, rooms: Record<string, 
         server.close(() => resolve());
       }),
   };
+  return homeserver;
 }
