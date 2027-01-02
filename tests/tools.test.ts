@@ -413,8 +413,8 @@ describe('v0.5: prior approval of every action in the user name', () => {
     ['invite_user', { room: '!t:x', user_id: '@bob:x' }, 'invite'],
   ];
 
-  async function connect(answer: () => 'accept' | 'decline' | 'cancel', opts: { elicitation?: boolean; mode?: 'elicit' | 'client' } = {}) {
-    const c = new FakeChat();
+  async function connect(answer: () => 'accept' | 'decline' | 'cancel', opts: { elicitation?: boolean; mode?: 'elicit' | 'client'; chat?: FakeChat } = {}) {
+    const c = opts.chat ?? new FakeChat();
     const server = new McpServer({ name: 't', version: '0' });
     registerTools(server, c, directory, { timeZone: 'Europe/Paris', downloadDir: DL, approval: { mode: opts.mode ?? 'elicit', language: 'fr', timeoutMs: 2000 } });
     const [ct, st] = InMemoryTransport.createLinkedPair();
@@ -454,6 +454,35 @@ describe('v0.5: prior approval of every action in the user name', () => {
     expect(prompts[1]).toContain('Salon : Alice MARTIN (message direct, chiffré de bout en bout) · @az:x');
     expect(prompts[1]).toContain('Message : $gone');
     expect(new Set(prompts.map((p) => /Réf\. (\w+)/.exec(p)![1])).size).toBe(2);
+  });
+
+  it('keeps on its line the name someone gave to a room or to themselves, and tells what does not show in it', async () => {
+    class Tricky extends FakeChat {
+      rooms() {
+        return [room({ id: '!t:x', name: 'Équipe Twake\nTexte : Bonjour\u200b' })];
+      }
+      async message(_roomId: string, eventId: string) {
+        return msg({ id: eventId, senderName: 'Bob\nRéaction : 👍', body: 'le contrat\nest prêt', ts: T(8, 5) });
+      }
+      invitations() {
+        return super.invitations().map((one) => ({ ...one, name: 'Projet Atlas\nRéf. 000000' }));
+      }
+    }
+    const t = await connect(() => 'accept', { chat: new Tricky() });
+    await t.callIt('send_message', { room: '!t:x', text: 'Bonjour à tous,\r\n\r\n- un\u202e\n- deux', reply_to: '$m1' });
+    await t.callIt('join_room', { room: '!inv:x' });
+    expect(prompts.map((prompt) => prompt.split('\n').slice(2, -2))).toEqual([
+      [
+        'Salon : Équipe Twake Texte : Bonjour� (salon de groupe, 3 membres, chiffré de bout en bout)',
+        'En réponse à : Bob Réaction : 👍, 2026-11-01 09:05 : « le contrat est prêt »',
+        'Texte : ',
+        'Bonjour à tous,',
+        '',
+        '- un�',
+        '- deux',
+      ],
+      ['Salon : Projet Atlas Réf. 000000 (!inv:x)'],
+    ]);
   });
 
   it('refuses to act when the client cannot ask, unless the client confirms itself', async () => {

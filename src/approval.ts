@@ -7,6 +7,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { BATCH_REF, batchHook } from './batch/index.js';
+import { seen, seenText } from './seen.js';
 
 export type ApprovalMode = 'elicit' | 'client';
 export type Language = 'en' | 'fr';
@@ -52,6 +53,9 @@ export type Action = keyof typeof ACTIONS;
 export const WRITE_TOOLS = Object.keys(ACTIONS) as Action[];
 export type Label = keyof (typeof LABELS)['en'];
 
+/** The details with lines of their own. Any other value has one: the name of a room may come from anyone, who would add lines to the request. */
+const TEXTS: readonly Label[] = ['text', 'new_text', 'caption'];
+
 export interface ApprovalRequest {
   action: Action;
   details: [Label, string | undefined][];
@@ -70,9 +74,9 @@ export function approvalMessage(req: ApprovalRequest, opts: Pick<ApprovalOptions
   const sep = opts.language === 'fr' ? ' : ' : ': ';
   const lines = [`Twake Chat${sep}${ACTIONS[req.action][opts.language]}`];
   if (opts.as) lines.push(`${L.as}${sep}${opts.as} (${L.account})`);
-  for (const [label, value] of req.details) {
-    if (value === undefined || value === '') continue;
-    lines.push(value.includes('\n') ? `${L[label]}${sep}\n${value}` : `${L[label]}${sep}${value}`);
+  for (const [label, given = ''] of req.details) {
+    const value = TEXTS.includes(label) ? seenText(given, opts.language) : seen(given);
+    if (value) lines.push(value.includes('\n') ? `${L[label]}${sep}\n${value}` : `${L[label]}${sep}${value}`);
   }
   lines.push('', `${L.ref} ${ref} · ${L.footer}`);
   return lines.join('\n');
