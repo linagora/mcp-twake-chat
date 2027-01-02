@@ -33,6 +33,8 @@ export interface Config {
   downloadDir: string;
   /** The only folder send_file may read from (default: downloadDir) */
   uploadDir: string;
+  /** The largest file get_attachment_file gives */
+  maxFileBytes: number;
   /** Where write tools may act: everywhere, or direct messages only */
   sendScope: 'all' | 'dm';
   /** Prior approval of every write: elicit = the server asks the user (MCP elicitation); client = the MCP client confirms. */
@@ -136,6 +138,7 @@ export function loadConfig(input: NodeJS.ProcessEnv = process.env, platform: Nod
     draftsRoomName: env.MATRIX_DRAFTS_ROOM_NAME ?? 'Drafts',
     downloadDir: expand(env.MATRIX_DOWNLOAD_DIR ?? '~/Downloads/twake-chat'),
     uploadDir: expand(env.MATRIX_UPLOAD_DIR ?? env.MATRIX_DOWNLOAD_DIR ?? '~/Downloads/twake-chat'),
+    maxFileBytes: maxFileBytesOf(env),
     search: searchConfig(env, storeDir),
     sendScope: sendScopeOf(env.MATRIX_SEND_SCOPE),
     approval: approvalOf(env),
@@ -151,6 +154,16 @@ function searchConfig(env: NodeJS.ProcessEnv, storeDir: string): Config['search'
   const days = Number(env.MATRIX_SEARCH_BACKFILL_DAYS ?? 365);
   if (!Number.isInteger(days) || days < 0) throw new Error('MATRIX_SEARCH_BACKFILL_DAYS must be a number of days (0 = only new messages)');
   return { enabled: flag === 'on' || flag === 'true', file: join(storeDir, 'search.db'), backfillDays: days };
+}
+
+/** The highest MATRIX_MAX_FILE_MIB */
+export const MAX_FILE_MIB = 20;
+
+/** 5 MiB unless the user knows their client takes more: one made with the MCP SDK disconnects on an answer over 10 MiB, base64 included. */
+function maxFileBytesOf(env: NodeJS.ProcessEnv): number {
+  const mib = Number(env.MATRIX_MAX_FILE_MIB ?? 5);
+  if (!Number.isInteger(mib) || mib < 1 || mib > MAX_FILE_MIB) throw new Error(`MATRIX_MAX_FILE_MIB must be a whole number of MiB, from 1 to ${MAX_FILE_MIB}`);
+  return mib * 1024 * 1024;
 }
 
 function sendScopeOf(v: string | undefined): Config['sendScope'] {

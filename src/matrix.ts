@@ -12,12 +12,12 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { basename, join } from 'node:path';
 import { decryptAttachment, encryptAttachment } from './attachment.js';
 import { editContent, fileContent, textContent } from './content.js';
-import { guessMime, parseMxc, safeName, uniquePath } from './files.js';
-import type { Config } from './config.js';
+import { bytesUpTo, guessMime, parseMxc, safeName, uniquePath } from './files.js';
+import { MAX_FILE_MIB, type Config } from './config.js';
 import type { Endpoints } from './discovery.js';
 import { applyEdits, messageFromEvent, type MessageView, type RawEvent, type RoomView } from './format.js';
 import { SearchIndex, type SearchHit } from './search-index.js';
-import type { ChatService, EncryptionStatus, Identity, Invitation, Member, MessageQuery, NewRoom, Page, Received, ReceivedQuery, RoomMessage, SearchRequest, SearchResult, UnreadRoom } from './service.js';
+import { FileTooLarge, type ChatService, type EncryptionStatus, type Identity, type Invitation, type Member, type MessageQuery, type NewRoom, type Page, type Received, type ReceivedQuery, type RoomMessage, type SearchRequest, type SearchResult, type UnreadRoom } from './service.js';
 import { acquireStoreLock, loadOrCreateStoreKey } from './store.js';
 import type { TomClient } from './tom.js';
 import type { TokenSource } from './token.js';
@@ -33,6 +33,8 @@ const SYNC_DB_NAME = 'mcp-twake-chat';
 const SYNC_DB_FILE = `D_matrix-js-sdk^13a${SYNC_DB_NAME}.sqlite`;
 /** Left next to that file by a start that could not remove it: the next start removes it before opening it */
 const SYNC_DB_REMOVE = `${SYNC_DB_FILE}.remove`;
+/** How long readAttachment may take, in ms: clients wait a minute for an answer, its way back included */
+const READ_TIMEOUT = 45_000;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Sdk = any;
@@ -873,7 +875,8 @@ export class MatrixChat implements ChatService {
     return { eventId: res.event_id, name, size, encrypted };
   }
 
-  async downloadAttachment(roomId: string, eventId: string, dir: string): Promise<{ path: string; name: string; mimetype?: string; size: number }> {
+  /** The attachment of a message, decrypted, in memory. Its `mimetype` is what its sender says. */
+  private async attachment(roomId: string, eventId: string, maxBytes = Infinity, signal?: AbortSignal): Promise<{ name: string; mimetype?: string; bytes: Uint8Array }> {
     this.joined(roomId);
     const ev = await this.fetchEvent(roomId, eventId);
     if (ev.isDecryptionFailure()) throw new Error(`cannot decrypt this message (${ev.decryptionFailureReason})`);
@@ -885,18 +888,44 @@ export class MatrixChat implements ChatService {
     const token = await this.opts.tokens.getToken();
     const base = this.opts.endpoints.homeserverUrl;
     const path = `${encodeURIComponent(server)}/${encodeURIComponent(mediaId)}`;
-    let res = await fetch(`${base}/_matrix/client/v1/media/download/${path}`, { headers: { authorization: `Bearer ${token}` } });
-    if (res.status === 404 || res.status === 400) res = await fetch(`${base}/_matrix/media/v3/download/${path}`); // pre-authenticated-media servers
+    let res = await fetch(`${base}/_matrix/client/v1/media/download/${path}`, { headers: { authorization: `Bearer ${token}` }, signal });
+    if (res.status === 404 || res.status === 400) res = await fetch(`${base}/_matrix/media/v3/download/${path}`, { signal }); // pre-authenticated-media servers
     if (!res.ok) throw new Error(`media download failed: HTTP ${res.status}`);
-    let bytes = new Uint8Array(await res.arrayBuffer());
-    if (file) bytes = new Uint8Array(await decryptAttachment(bytes, file));
     const name = safeName(c.filename ?? c.body ?? mediaId);
+    // the setting is named only while it can be raised: a model would advise it
+    const setting = maxBytes < MAX_FILE_MIB * 1024 * 1024 ? ' (MATRIX_MAX_FILE_MIB)' : '';
+    const tooLarge = (size: string) => new FileTooLarge(`${name} was not read: it is ${size}, and files of ${mebibytes(maxBytes)} at most are given${setting}`);
+    // what the media server sends, never the size the sender says: an encrypted file weighs as much as the file itself
+    const announced = Number(res.headers.get('content-length'));
+    if (announced > maxBytes) {
+      await res.body?.cancel();
+      throw tooLarge(mebibytes(announced));
+    }
+    const bytes = await bytesUpTo(res, maxBytes);
+    if (!bytes) throw tooLarge(`more than ${mebibytes(maxBytes)}`);
+    return { name, mimetype: c.info?.mimetype, bytes: file ? await decryptAttachment(bytes, file) : bytes };
+  }
+
+  async readAttachment(roomId: string, eventId: string, maxBytes: number): Promise<{ name: string; mimetype: string; bytes: Uint8Array }> {
+    const signal = AbortSignal.timeout(READ_TIMEOUT);
+    const { name, mimetype, bytes } = await this.attachment(roomId, eventId, maxBytes, signal).catch((e: Error) => {
+      throw signal.aborted ? new Error(`the homeserver did not send this file within ${READ_TIMEOUT / 1000} s: it was not read. Try again later`) : e;
+    });
+    // what its sender says, when it reads as a type
+    return { name, mimetype: /^[\w.+-]+\/[\w.+-]+/.exec(String(mimetype))?.[0] ?? guessMime(name), bytes };
+  }
+
+  async downloadAttachment(roomId: string, eventId: string, dir: string): Promise<{ path: string; name: string; mimetype?: string; size: number }> {
+    const { name, mimetype, bytes } = await this.attachment(roomId, eventId);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const target = uniquePath(dir, name);
     writeFileSync(target, bytes, { flag: 'wx', mode: 0o600 });
-    return { path: target, name, mimetype: c.info?.mimetype, size: bytes.length };
+    return { path: target, name, mimetype, size: bytes.length };
   }
 }
+
+/** 15.2 MiB; rounded up, so that a file just over a limit does not read as the limit */
+const mebibytes = (bytes: number): string => `${Math.ceil((bytes * 10) / (1024 * 1024)) / 10} MiB`;
 
 function isEdit(e: Any): boolean {
   return e.content?.['m.relates_to']?.rel_type === 'm.replace';

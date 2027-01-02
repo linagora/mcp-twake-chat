@@ -80,7 +80,7 @@ async function main(): Promise<void> {
       // no list to approve when the client makes the approvals
       config.approval.mode === 'client' ? {} : { instructions: BATCH_INSTRUCTIONS },
     );
-    registerTools(server, chat, tom, { timeZone: config.timeZone, downloadDir: config.downloadDir, uploadDir: config.uploadDir, sendScope: config.sendScope, approval: config.approval });
+    registerTools(server, chat, tom, { timeZone: config.timeZone, downloadDir: config.downloadDir, uploadDir: config.uploadDir, maxFileBytes: config.maxFileBytes, sendScope: config.sendScope, approval: config.approval });
     return server;
   };
 

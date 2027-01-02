@@ -5,6 +5,7 @@ All notable changes to mcp-twake-chat are documented here. The format follows [K
 ## [Unreleased]
 
 ### Added
+- `get_attachment_file` gives the file of a message whole in its answer, for an assistant that reads it: a PDF, an Office document, an image. It only reads: a file of an encrypted room is decrypted in memory, and nothing is written to the disk. A file over 5 MiB is refused, by the size the homeserver sends and not the one its sender gives; `MATRIX_MAX_FILE_MIB` raises this limit, up to 20 MiB, for a client that takes larger answers.
 - In Claude Code, each action of a list given to `approve_batch` has its own yes or no: some can be refused, and the others approved.
 - Agents are told to use `approve_batch` from three actions on, in the instructions of the server, in every write tool, and after three actions approved one by one.
 
@@ -13,6 +14,7 @@ All notable changes to mcp-twake-chat are documented here. The format follows [K
 - `approve_batch` says once what every action shares, such as the room or the text. An action too long to be read in a list no longer makes the whole list fail: it is left out, and asks on its own. A list that is full is cut, and the agent told to ask again for the rest.
 - A list with an action that cannot be done is refused before the user is asked, with all the reasons at once, in the words of the tools.
 - `approve_batch` answers the agent in English whatever `USER_LANGUAGE` is, as the other tools do.
+- `download_attachment` takes control characters, and those that turn a text over, out of the name of the file it saves: `facture<U+202E>fdp.exe` reads as `factureexe.pdf`, and is now saved as `facture_fdp.exe`.
 
 ## [0.10.1] - 2027-01-02
 

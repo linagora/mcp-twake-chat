@@ -41,6 +41,14 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...base, HOME: '/h', MATRIX_SEARCH_INDEX: 'maybe' })).toThrow(/MATRIX_SEARCH_INDEX/);
   });
 
+  it('gives files of 5 MiB at most unless told otherwise, and never more than 20', () => {
+    expect(loadConfig(base).maxFileBytes).toBe(5 * 1024 * 1024);
+    expect(loadConfig({ ...base, MATRIX_MAX_FILE_MIB: '20' }).maxFileBytes).toBe(20 * 1024 * 1024);
+    for (const wrong of ['21', '0', '-1', '7.5', 'all', '']) {
+      expect(() => loadConfig({ ...base, MATRIX_MAX_FILE_MIB: wrong }), wrong).toThrow(/MATRIX_MAX_FILE_MIB must be a whole number of MiB, from 1 to 20/);
+    }
+  });
+
   it('refuses plain HTTP except on localhost', () => {
     expect(() => loadConfig({ ...base, MATRIX_HOMESERVER_URL: 'http://matrix.example.com' })).toThrow(/HTTPS/);
     expect(loadConfig({ ...base, MATRIX_HOMESERVER_URL: 'http://localhost:8008/' }).homeserverUrl).toBe('http://localhost:8008');

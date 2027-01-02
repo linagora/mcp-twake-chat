@@ -102,6 +102,9 @@ export interface EncryptionStatus {
   roomKeysImported?: number;
 }
 
+/** A file over the limit of readAttachment: its message says how much it weighs, and the limit. */
+export class FileTooLarge extends Error {}
+
 /** What the tools need from the Matrix layer: implemented by MatrixChat, faked in tests. */
 export interface ChatService {
   identity(): Identity;
@@ -138,6 +141,11 @@ export interface ChatService {
   createRoom(r: NewRoom): Promise<{ roomId: string }>;
   invite(roomId: string, userId: string): Promise<void>;
 
+  /**
+   * The attachment of a message, decrypted, in memory only. Fails with FileTooLarge over `maxBytes`, as the media server
+   * counts them: what the message says of its size is its sender's word.
+   */
+  readAttachment(roomId: string, eventId: string, maxBytes: number): Promise<{ name: string; mimetype: string; bytes: Uint8Array }>;
   /** Download (and decrypt) the attachment of a message into a local directory. */
   downloadAttachment(roomId: string, eventId: string, dir: string): Promise<{ path: string; name: string; mimetype?: string; size: number }>;
 }
