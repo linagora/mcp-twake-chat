@@ -4,6 +4,8 @@ All notable changes to mcp-twake-chat are documented here. The format follows [K
 
 ## [Unreleased]
 
+## [0.11.0] - 2027-01-02
+
 ### Added
 - `get_attachment_file` gives the file of a message whole in its answer, for an assistant that reads it: a PDF, an Office document, an image. It only reads: a file of an encrypted room is decrypted in memory, and nothing is written to the disk. A file over 5 MiB is refused, by the size the homeserver sends and not the one its sender gives; `MATRIX_MAX_FILE_MIB` raises this limit, up to 20 MiB, for a client that takes larger answers.
 - In Claude Code, each action of a list given to `approve_batch` has its own yes or no: some can be refused, and the others approved.
