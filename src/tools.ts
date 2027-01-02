@@ -85,7 +85,7 @@ export function registerTools(
   installBatch(server, {
     writeTools: WRITE_TOOLS,
     z,
-    confirm: (message) => approver.confirmText(message),
+    ask: (question) => approver.ask(question),
     clientMode: () => approver.opts.mode === 'client',
     language: () => approver.opts.language,
     // the account the approval texts are written for

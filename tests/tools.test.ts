@@ -137,16 +137,22 @@ const directory: Directory = {
 
 let chat: FakeChat;
 let prompts: string[] = [];
-/** A client that shows approval prompts (MCP elicitation) and accepts them. */
-function approvingClient(answer: () => 'accept' | 'decline' | 'cancel' = () => 'accept'): Client {
-  const c = new Client({ name: 'c', version: '0' }, { capabilities: { elicitation: { form: {} } } });
+/** The fields of the form of each prompt. */
+let fields: [title: string, line?: string][][] = [];
+/** A client that shows approval prompts (MCP elicitation) and accepts them; `no`: the fields the user turns to no, by their title. */
+function approvingClient(answer: () => 'accept' | 'decline' | 'cancel' = () => 'accept', { name = 'c', no = [] }: { name?: string; no?: string[] } = {}): Client {
+  const c = new Client({ name, version: '0' }, { capabilities: { elicitation: { form: {} } } });
   c.setRequestHandler(ElicitRequestSchema, async (req) => {
+    const properties = Object.entries((req.params as { requestedSchema: { properties: Record<string, { title: string; description?: string }> } }).requestedSchema.properties);
     prompts.push(req.params.message);
+    fields.push(properties.map(([, { title, description }]) => [title, description?.replaceAll('\u00a0', ' ')]));
     const action = answer();
-    return action === 'accept' ? { action, content: {} } : { action };
+    return action === 'accept' ? { action, content: Object.fromEntries(properties.map(([key, { title }]) => [key, !no.includes(title)])) } : { action };
   });
   return c;
 }
+/** The lines of a prompt, without the spaces French does not break. */
+const head = (prompt: string) => prompt.replaceAll('\u00a0', ' ').split('\n');
 let client: Client;
 
 async function call(name: string, args: Record<string, unknown> = {}) {
@@ -157,6 +163,7 @@ async function call(name: string, args: Record<string, unknown> = {}) {
 
 beforeEach(async () => {
   prompts = [];
+  fields = [];
   chat = new FakeChat();
   const server = new McpServer({ name: 't', version: '0' });
   registerTools(server, chat, directory, { timeZone: 'Europe/Paris', downloadDir: DL });
@@ -413,13 +420,13 @@ describe('v0.5: prior approval of every action in the user name', () => {
     ['invite_user', { room: '!t:x', user_id: '@bob:x' }, 'invite'],
   ];
 
-  async function connect(answer: () => 'accept' | 'decline' | 'cancel', opts: { elicitation?: boolean; mode?: 'elicit' | 'client'; chat?: FakeChat } = {}) {
+  async function connect(answer: () => 'accept' | 'decline' | 'cancel', opts: { elicitation?: boolean; mode?: 'elicit' | 'client'; chat?: FakeChat; client?: { name: string; no?: string[] } } = {}) {
     const c = opts.chat ?? new FakeChat();
     const server = new McpServer({ name: 't', version: '0' });
     registerTools(server, c, directory, { timeZone: 'Europe/Paris', downloadDir: DL, approval: { mode: opts.mode ?? 'elicit', language: 'fr', timeoutMs: 2000 } });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await server.connect(st);
-    const cl = opts.elicitation === false ? new Client({ name: 'c', version: '0' }) : approvingClient(answer);
+    const cl = opts.elicitation === false ? new Client({ name: 'c', version: '0' }) : approvingClient(answer, opts.client);
     await cl.connect(ct);
     const callIt = async (name: string, args: Record<string, unknown>) => {
       const r = (await cl.callTool({ name, arguments: args })) as { content: { text: string }[]; isError?: boolean };
@@ -504,6 +511,50 @@ describe('v0.5: prior approval of every action in the user name', () => {
     expect(prompts).toEqual([]);
     expect(t.c.drafts).toHaveLength(1);
   });
+
+  describe('in Claude Code, which shows four lines of a request and one of each field', () => {
+    const name = 'claude-code';
+
+    it.each(WRITES)('%s is asked on lines shown whole, and acts only if none is turned to no', async (tool, args, kind) => {
+      const ok = await connect(() => 'accept', { client: { name } });
+      await ok.callIt(tool, args);
+      expect(ok.c.writes.map((w) => w[0])).toEqual([kind]);
+      expect(prompts).toHaveLength(1);
+      const lines = head(prompts[0]);
+      expect(lines.slice(0, 2)).toEqual([expect.stringMatching(/^Twake Chat : ./), 'En tant que : Me (@me:x) (votre compte)']);
+      expect(lines.length).toBeLessThanOrEqual(4);
+      for (const line of lines) expect(line.length).toBeLessThanOrEqual(96);
+      for (const [title, line] of fields[0]) {
+        expect(line!.length).toBeLessThanOrEqual(74);
+        const no = await connect(() => 'accept', { client: { name, no: [title] } });
+        expect((await no.callIt(tool, args)).text).toMatch(/^Not done: the user refused this action/);
+        expect(no.c.writes).toEqual([]);
+      }
+    });
+
+    it('shows the whole of a message, and the one it answers', async () => {
+      const t = await connect(() => 'accept', { client: { name } });
+      await t.callIt('send_message', { room: '!t:x', text: `Bonjour à tous,\n\n${'Voici le détail demandé. '.repeat(5)}\nAlice`, reply_to: '$m1', mention_users: ['@bob:x'] });
+      expect(head(prompts[0])).toEqual([
+        'Twake Chat : Envoyer un message',
+        'En tant que : Me (@me:x) (votre compte)',
+        'Salon : Équipe Twake (salon de groupe, 3 membres, chiffré de bout en bout)',
+        'En réponse à : Bob, 2026-11-01 09:05 : « le contrat est prêt »',
+      ]);
+      expect(fields[0]).toEqual([
+        ['Notifie', '@bob:x'],
+        ['Texte 1/3', 'Bonjour à tous, ↵ Voici le détail demandé. Voici le détail demandé. Voici'],
+        ['Texte 2/3', 'le détail demandé. Voici le détail demandé. Voici le détail demandé. ↵'],
+        ['Texte 3/3', 'Alice'],
+      ]);
+    });
+
+    it('says no answer is none', async () => {
+      const t = await connect(() => 'cancel', { client: { name } });
+      expect((await t.callIt('leave_room', { room: '!t2:x' })).text).toMatch(/^Not done: no answer/);
+      expect(t.c.writes).toEqual([]);
+    });
+  });
 });
 
 describe('local paths stay in their folders', () => {
@@ -566,13 +617,13 @@ describe('approve_batch: one approval for a series of actions', () => {
   const hello = { room: '!t:x', text: 'Bonjour' };
   const hello2 = { room: '!dm:x', text: 'Bonjour Alice' };
 
-  async function connect(answers: ('accept' | 'decline')[], opts: { mode?: 'elicit' | 'client' } = {}) {
+  async function connect(answers: ('accept' | 'decline')[], opts: { mode?: 'elicit' | 'client'; client?: string } = {}) {
     const c = new FakeChat();
     const server = new McpServer({ name: 't', version: '0' });
     registerTools(server, c, directory, { timeZone: 'Europe/Paris', downloadDir: DL, approval: { mode: opts.mode ?? 'elicit', language: 'fr', timeoutMs: 2000 } });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await server.connect(st);
-    const cl = approvingClient(() => answers.shift() ?? 'decline');
+    const cl = approvingClient(() => answers.shift() ?? 'decline', { name: opts.client });
     await cl.connect(ct);
     const callIt = async (name: string, args: Record<string, unknown>) => {
       const r = (await cl.callTool({ name, arguments: args })) as { content: { text: string }[]; isError?: boolean };
@@ -597,10 +648,19 @@ describe('approve_batch: one approval for a series of actions', () => {
       { tool: 'send_message', arguments: hello2 },
     ]);
     expect(b.batchId, b.text).toBeDefined();
-    expect(prompts).toHaveLength(1);
-    expect(prompts[0]).toContain('2 actions');
-    expect(prompts[0]).toContain('[1/2] Twake Chat : Envoyer un message');
-    expect(prompts[0]).toContain('Bonjour Alice');
+    expect(prompts).toEqual([
+      [
+        "Approuver ces 2 actions en une fois ? Chacune ne s'exécute que telle quelle, une fois, dans les 15 minutes.",
+        '',
+        'Twake Chat : Envoyer un message',
+        'En tant que : Me (@me:x) (votre compte)',
+        '',
+        '[1/2] Salon : Équipe Twake (salon de groupe, 3 membres, chiffré de bout en bout)',
+        '     | Texte : Bonjour',
+        '[2/2] Salon : Alice MARTIN (message direct, chiffré de bout en bout) · @az:x',
+        '     | Texte : Bonjour Alice',
+      ].join('\n'),
+    ]);
     expect(t.c.writes).toEqual([]);
     expect((await t.callIt('send_message', { ...hello, batchId: b.batchId })).isError).toBe(false);
     expect((await t.callIt('send_message', { ...hello2, batchId: b.batchId })).isError).toBe(false);
@@ -614,15 +674,53 @@ describe('approve_batch: one approval for a series of actions', () => {
     const r = await t.callIt('send_message', { ...hello, text: 'Autre chose', batchId: b.batchId });
     expect(prompts).toHaveLength(2);
     expect(prompts[1]).toContain('Autre chose');
-    expect(r.text).toContain('lot non utilisé');
+    expect(r.text).toContain('batch not used');
     expect(t.c.writes).toHaveLength(1);
+  });
+
+  it('shows Claude Code each action under the name of its room, on lines it shows whole', async () => {
+    const t = await connect(['accept', 'accept', 'accept'], { client: 'claude-code' });
+    await t.batchOf([hello, hello2].map((args) => ({ tool: 'send_message', arguments: args })));
+    await t.batchOf(['@bob:x', '@carol:x'].map((user_id) => ({ tool: 'invite_user', arguments: { room: '!t:x', user_id } })));
+    await t.batchOf([WRITES[0], WRITES[3], WRITES[5], WRITES[6], WRITES[7]].map(([tool, args]) => ({ tool, arguments: args })));
+    const as = 'En tant que : Me (@me:x) (votre compte)';
+    const each = "Chacune ne s'exécute que telle quelle, une fois, dans les 15 minutes.";
+    expect(prompts.map(head)).toEqual([
+      ['Twake Chat : Envoyer un message (2 fois)', as, each],
+      ["Twake Chat : Inviter quelqu'un dans un salon (2 fois)", as, 'Salon : Équipe Twake (salon de groupe, 3 membres, chiffré de bout en bout)', each],
+      ['Approuver ces 5 actions en une fois ?', as, each],
+    ]);
+    expect(fields).toEqual([
+      [
+        ['1. Équipe Twake', 'Salon : Équipe Twake (salon de groupe, 3 membres, chiffré de bout en bout)'],
+        ['1. 2/2', '│ Texte : Bonjour'],
+        ['2. Alice MARTIN', 'Salon : Alice MARTIN (message direct, chiffré de bout en bout) · @az:x'],
+        ['2. 2/2', '│ Texte : Bonjour Alice'],
+      ],
+      [
+        ['1. @bob:x', 'Personne : @bob:x'],
+        ['2. @carol:x', 'Personne : @carol:x'],
+      ],
+      [
+        ['1. Équipe Twake', 'Envoyer un message │ Salon : Équipe Twake (salon de groupe, 3 membres,'],
+        ['1. 2/3', 'chiffré de bout en bout) │ En réponse à : Bob, 2026-11-01 09:05 : « le'],
+        ['1. 3/3', 'contrat est prêt » │ Texte : Bonjour à tous'],
+        ['2. Alice MARTIN', 'Supprimer un de vos messages (pour tous, définitif)'],
+        ['2. 2/3', '│ Salon : Alice MARTIN (message direct, chiffré de bout en bout) · @az:x'],
+        ['2. 3/3', '│ Message : Bob, 2026-11-01 09:05 : « le contrat est prêt »'],
+        ['3. #public:x', 'Rejoindre un salon │ Salon : #public:x'],
+        ['4. Twake Chat support', 'Quitter un salon │ Salon : Twake Chat support (salon de groupe, 3 membres,'],
+        ['4. 2/2', 'non chiffré)'],
+        ['5. Projet X', 'Créer un salon │ Invite : @bob:x │ Chiffrement : chiffré de bout en bout'],
+      ],
+    ]);
   });
 
   it('writes nothing while preparing the batch', async () => {
     const t = await connect(['decline']);
     const b = await t.batchOf(WRITES.map(([tool, args]) => ({ tool, arguments: args })));
     expect(b.batchId, b.text).toBeUndefined();
-    expect(b.text).toContain('Lot non approuvé');
+    expect(b.text).toContain('Batch not approved');
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain(`${WRITES.length} actions`);
     expect(t.c.writes).toEqual([]);
@@ -635,7 +733,7 @@ describe('approve_batch: one approval for a series of actions', () => {
       { tool: 'list_rooms', arguments: {} },
     ]);
     expect(b.isError).toBe(true);
-    expect(b.text).toContain('action 2.');
+    expect(b.text).toContain('action 2 (list_rooms) does not write');
     expect(prompts).toEqual([]);
   });
 
@@ -645,7 +743,7 @@ describe('approve_batch: one approval for a series of actions', () => {
     expect(b.batchId, b.text).toBeDefined();
     expect(t.c.writes).toEqual([]);
     const r = await t.callIt(tool, { ...args, batchId: b.batchId });
-    expect(r.text).not.toContain('lot non utilisé');
+    expect(r.text).not.toContain('batch not used');
     expect(prompts).toHaveLength(1);
     expect(t.c.writes.map((w) => w[0])).toEqual([kind]);
   });
