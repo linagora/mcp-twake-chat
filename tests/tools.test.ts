@@ -420,10 +420,13 @@ describe('v0.5: prior approval of every action in the user name', () => {
     ['invite_user', { room: '!t:x', user_id: '@bob:x' }, 'invite'],
   ];
 
-  async function connect(answer: () => 'accept' | 'decline' | 'cancel', opts: { elicitation?: boolean; mode?: 'elicit' | 'client'; chat?: FakeChat; client?: { name: string; no?: string[] } } = {}) {
+  async function connect(
+    answer: () => 'accept' | 'decline' | 'cancel',
+    opts: { elicitation?: boolean; mode?: 'elicit' | 'client'; chat?: FakeChat; client?: { name: string; no?: string[] }; language?: 'en' | 'fr' } = {},
+  ) {
     const c = opts.chat ?? new FakeChat();
     const server = new McpServer({ name: 't', version: '0' });
-    registerTools(server, c, directory, { timeZone: 'Europe/Paris', downloadDir: DL, approval: { mode: opts.mode ?? 'elicit', language: 'fr', timeoutMs: 2000 } });
+    registerTools(server, c, directory, { timeZone: 'Europe/Paris', downloadDir: DL, approval: { mode: opts.mode ?? 'elicit', language: opts.language ?? 'fr', timeoutMs: 2000 } });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await server.connect(st);
     const cl = opts.elicitation === false ? new Client({ name: 'c', version: '0' }) : approvingClient(answer, opts.client);
@@ -461,6 +464,18 @@ describe('v0.5: prior approval of every action in the user name', () => {
     expect(prompts[1]).toContain('Salon : Alice MARTIN (message direct, chiffré de bout en bout) · @az:x');
     expect(prompts[1]).toContain('Message : $gone');
     expect(new Set(prompts.map((p) => /Réf\. (\w+)/.exec(p)![1])).size).toBe(2);
+  });
+
+  it('writes the whole prompt in English, its punctuation too', async () => {
+    const t = await connect(() => 'accept', { language: 'en' });
+    await t.callIt('send_message', { room: '!t:x', text: 'Bonjour', reply_to: '$m1' });
+    expect(prompts[0].split('\n').slice(0, -2)).toEqual([
+      'Twake Chat: Send a message',
+      'As: Me (@me:x) (your account)',
+      'Room: Équipe Twake (group room, 3 members, end-to-end encrypted)',
+      'In reply to: Bob, 2026-11-01 09:05: « le contrat est prêt »',
+      'Text: Bonjour',
+    ]);
   });
 
   it('keeps on its line the name someone gave to a room or to themselves, and tells what does not show in it', async () => {

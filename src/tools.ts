@@ -403,7 +403,8 @@ export function registerTools(
     const m = await chat.message(roomId, eventId);
     if (!m) return eventId;
     const body = (m.body ?? (m.attachment ? `[${m.attachment.name ?? 'file'}]` : `[${m.kind}]`)).replace(/\s+/g, ' ');
-    return `${m.senderName}, ${time(m.ts)} : « ${body.length > 280 ? body.slice(0, 279) + '…' : body} »`;
+    const colon = approver.opts.language === 'fr' ? ' :' : ':';
+    return `${m.senderName}, ${time(m.ts)}${colon} « ${body.length > 280 ? body.slice(0, 279) + '…' : body} »`;
   };
 
   server.registerTool(
