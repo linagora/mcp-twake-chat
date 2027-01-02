@@ -16,6 +16,9 @@ All notable changes to mcp-twake-chat are documented here. The format follows [K
 - `approve_batch` answers the agent in English whatever `USER_LANGUAGE` is, as the other tools do.
 - `download_attachment` takes control characters, and those that turn a text over, out of the name of the file it saves: `facture<U+202E>fdp.exe` reads as `factureexe.pdf`, and is now saved as `facture_fdp.exe`.
 
+### Fixed
+- `list_rooms` and `get_room_info` give the date of the last message of a room, `last_message`, in place of `last_activity`, the date of its last event of any kind: an assistant looked for a message sent the day someone had joined, or had reacted to an older one. When the events loaded hold no message, it reads `before` the oldest of them. `list_rooms` sorts the rooms by this date.
+
 ## [0.10.1] - 2027-01-02
 
 ### Security

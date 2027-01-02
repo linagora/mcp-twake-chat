@@ -29,7 +29,7 @@ export interface FakeHomeserver {
   setMembers(roomId: string, userIds: string[]): void;
   /**
    * a message, in the next sync and in the room's history: a text, or a whole content (an edit; an encrypted message, when
-   * it has an `algorithm`). Returns its id
+   * it has an `algorithm`; a reaction, when it annotates another event). Returns its id
    */
   post(roomId: string, sender: string, content: string | Record<string, unknown>, ts: number): string;
   /** a message emptied in the room's history, as a redaction leaves it */
@@ -218,8 +218,9 @@ export async function startFakeHomeserver(userId: string, rooms: Record<string, 
       change(roomId, event('m.room.name', { name }));
     },
     post: (roomId, sender, content, ts) => {
-      const whole = typeof content === 'string' ? { msgtype: 'm.text', body: content } : content;
-      return add(roomId, sender, 'algorithm' in whole ? 'm.room.encrypted' : 'm.room.message', whole, ts);
+      const whole: Record<string, unknown> = typeof content === 'string' ? { msgtype: 'm.text', body: content } : content;
+      const reaction = (whole['m.relates_to'] as { rel_type?: string } | undefined)?.rel_type === 'm.annotation';
+      return add(roomId, sender, 'algorithm' in whole ? 'm.room.encrypted' : reaction ? 'm.reaction' : 'm.room.message', whole, ts);
     },
     redact: (roomId, eventId) => {
       for (const message of posted[roomId] ?? []) if (message.event_id === eventId) message.content = {};

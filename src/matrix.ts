@@ -562,6 +562,7 @@ export class MatrixChat implements ChatService {
           notifications: r.getUnreadNotificationCount(NotificationCountType.Total) ?? 0,
           highlights: r.getUnreadNotificationCount(NotificationCountType.Highlight) ?? 0,
           lastActivity: r.getLastActiveTimestamp() > 0 ? r.getLastActiveTimestamp() : 0,
+          ...this.lastMessage(r),
         };
         const alias = r.getCanonicalAlias();
         if (alias) view.alias = alias;
@@ -570,6 +571,15 @@ export class MatrixChat implements ChatService {
         if (dmUserId) view.dmUserId = dmUserId;
         return view;
       });
+  }
+
+  /** The date of the last message of a room, as messages() would give it: an edit keeps the date of what it edits. */
+  private lastMessage(room: Any): Pick<RoomView, 'lastMessage' | 'noMessageSince'> {
+    const events = room.getLiveTimeline().getEvents() as Any[];
+    for (const e of [...events].reverse()) {
+      if (MESSAGE_TYPES.has(e.getWireType()) && !isEdit(e.event)) return { lastMessage: e.getTs() };
+    }
+    return events.length && !room.isSpaceRoom() ? { noMessageSince: events[0].getTs() } : {};
   }
 
   /**

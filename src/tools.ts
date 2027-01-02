@@ -3,7 +3,7 @@ import { basename } from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { clip, formatTime, matchRooms, type MessageView, type RoomView } from './format.js';
+import { byLatestMessage, clip, formatTime, matchRooms, type MessageView, type RoomView } from './format.js';
 import { FileTooLarge, type ChatService, type Directory, type NewRoom, type ReceivedQuery, type SearchRequest } from './service.js';
 import { assertInside } from './files.js';
 import { Approver, ApprovalUnavailable, NotApproved, WRITE_TOOLS, type ApprovalMode, type Language } from './approval.js';
@@ -108,7 +108,8 @@ export function registerTools(
     unread: r.unread,
     notifications: r.notifications || undefined,
     mentions: r.highlights || undefined,
-    last_activity: r.lastActivity ? time(r.lastActivity) : undefined,
+    // not its last event: given the date someone joined, a model looks for the message sent then
+    last_message: r.lastMessage ? time(r.lastMessage) : r.noMessageSince ? `before ${time(r.noMessageSince)}` : undefined,
   });
 
   const msgOut = (m: MessageView) => ({
@@ -156,7 +157,9 @@ export function registerTools(
     'list_rooms',
     {
       title: 'List rooms',
-      description: 'Joined rooms and direct messages, most recent activity first. unread = a message from someone else follows your read receipt.',
+      description:
+        'Joined rooms and direct messages, the latest message first. last_message = when it was sent, or "before" newer events that are not messages (someone joined, a reaction). ' +
+        'unread = a message from someone else follows your read receipt.',
       inputSchema: {
         kind: z.enum(['dm', 'group', 'space']).optional().describe('Only direct messages, group rooms or spaces.'),
         unread_only: z.boolean().optional().describe('Only rooms with unread messages.'),
@@ -166,7 +169,7 @@ export function registerTools(
       annotations: READ,
     },
     wrap(async (a: { kind?: RoomView['kind']; unread_only?: boolean; query?: string; limit?: number }) => {
-      let rooms = a.query ? matchRooms(chat.rooms(), a.query) : [...chat.rooms()].sort((x, y) => y.lastActivity - x.lastActivity);
+      let rooms = a.query ? matchRooms(chat.rooms(), a.query) : [...chat.rooms()].sort(byLatestMessage);
       if (a.kind) rooms = rooms.filter((r) => r.kind === a.kind);
       if (a.unread_only) rooms = rooms.filter((r) => r.unread);
       return { total: rooms.length, rooms: rooms.slice(0, a.limit ?? 50).map(roomOut) };
@@ -206,7 +209,7 @@ export function registerTools(
     'get_messages',
     {
       title: 'Read messages',
-      description: `Messages of a room in chronological order, decrypted when encrypted. Edits are applied; use next_cursor as "before" to read older messages. ${UNTRUSTED}`,
+      description: `Messages of a room in chronological order, decrypted when encrypted. Without before or until, the last one is the latest of the room. Edits are applied; use next_cursor as "before" to read older messages. ${UNTRUSTED}`,
       inputSchema: {
         room: roomArg,
         limit: z.number().int().min(1).optional().describe('Messages to return (default 30, max 100).'),

@@ -21,9 +21,9 @@ const room = (over: Partial<RoomView>): RoomView => ({ id: '!r:x', name: 'Room',
 const msg = (over: Partial<MessageView>): MessageView => ({ id: '$m', sender: '@bob:x', senderName: 'Bob', ts: T(6), kind: 'text', body: 'hi', ...over });
 
 const ROOMS = [
-  room({ id: '!dm:x', name: 'Alice MARTIN', kind: 'dm', dmUserId: '@az:x', members: 2, unread: true, notifications: 2, highlights: 1, lastActivity: T(7) }),
-  room({ id: '!t:x', name: 'Équipe Twake', lastActivity: T(5) }),
-  room({ id: '!t2:x', name: 'Twake Chat support', encrypted: false, unread: true, lastActivity: T(4) }),
+  room({ id: '!dm:x', name: 'Alice MARTIN', kind: 'dm', dmUserId: '@az:x', members: 2, unread: true, notifications: 2, highlights: 1, lastActivity: T(7), lastMessage: T(7) }),
+  room({ id: '!t:x', name: 'Équipe Twake', lastActivity: T(8), lastMessage: T(5) }),
+  room({ id: '!t2:x', name: 'Twake Chat support', encrypted: false, unread: true, lastActivity: T(9), noMessageSince: T(4) }),
 ];
 
 class FakeChat implements ChatService {
@@ -209,11 +209,15 @@ describe('tool catalogue', () => {
 });
 
 describe('rooms', () => {
-  it('lists rooms by recent activity with filters', async () => {
+  it('lists rooms by their last message, whatever happened in them since, with filters', async () => {
     const all = (await call('list_rooms')).data;
     expect(all.total).toBe(3);
-    expect(all.rooms.map((r: { name: string }) => r.name)).toEqual(['Alice MARTIN', 'Équipe Twake', 'Twake Chat support']);
-    expect(all.rooms[0]).toMatchObject({ room_id: '!dm:x', kind: 'dm', with: '@az:x', unread: true, notifications: 2, mentions: 1, last_activity: '2026-11-01 08:00' });
+    expect(all.rooms.map((r: { name: string; last_message: string }) => [r.name, r.last_message])).toEqual([
+      ['Alice MARTIN', '2026-11-01 08:00'],
+      ['Équipe Twake', '2026-11-01 06:00'],
+      ['Twake Chat support', 'before 2026-11-01 05:00'],
+    ]);
+    expect(all.rooms[0]).toMatchObject({ room_id: '!dm:x', kind: 'dm', with: '@az:x', unread: true, notifications: 2, mentions: 1 });
     expect((await call('list_rooms', { kind: 'dm' })).data.rooms).toHaveLength(1);
     expect((await call('list_rooms', { unread_only: true })).data.rooms.map((r: { room_id: string }) => r.room_id)).toEqual(['!dm:x', '!t2:x']);
     expect((await call('list_rooms', { query: 'twake' })).data.rooms).toHaveLength(2);
